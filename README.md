@@ -8,15 +8,16 @@ Oceanus is a terminal-based AI agent for coding and research. Open it in a proje
 
 ## Getting started
 
-You'll need Python 3.11 or newer. On Linux, install your distribution's `bubblewrap` package to let Oceanus run shell commands in its sandbox.
+You'll need Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). On Linux, install your distribution's `bubblewrap` package to let Oceanus run shell commands in its sandbox.
 
 ```sh
 git clone https://github.com/MomoMizu94/Oceanus.git
 cd Oceanus
-python3 -m venv .venv
+uv sync
 source .venv/bin/activate
-python -m pip install -e .
 ```
+
+`uv sync` creates `.venv` and installs the exact package versions recorded in `uv.lock`. A plain `pip install -e .` ignores that file and can install newer releases that haven't been tested with Oceanus.
 
 Choose how you want to run the model before sending your first prompt.
 
