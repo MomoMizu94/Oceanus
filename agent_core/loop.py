@@ -9,7 +9,8 @@ from agent_core.model_client import (
     call_model, DEFAULT_MODEL, QWEN_Q4_MODEL, ModelResponseError, ModelOutputTruncatedError,
 )
 from agent_core.tools.registry import (
-    get_tool_function, get_tool_runtime, get_tool_schemas, has_structured_result, TOOL_REGISTRY,
+    check_tool_arguments, get_tool_function, get_tool_runtime, get_tool_schemas,
+    has_structured_result, TOOL_REGISTRY,
 )
 from agent_core.tools.context import ToolContext, build_tool_arguments
 from agent_core.tools.reddit import RedditLookupScope
@@ -413,8 +414,10 @@ def run_agent(
                     report_progress(f"Running tool: {tool_name}")
                     arguments = json.loads(tool_call.function.arguments)
                     tool_function = get_tool_function(tool_name)
+                    # Reject arguments that don't match the schema the model was given
+                    checked_arguments = check_tool_arguments(tool_name, arguments)
                     # Add the approvals, workspace and other runtime values this tool declares
-                    call_arguments = build_tool_arguments(arguments, get_tool_runtime(tool_name), tool_context)
+                    call_arguments = build_tool_arguments(checked_arguments, get_tool_runtime(tool_name), tool_context)
                     result = tool_function(**call_arguments)
 
                 except (ValueError, KeyError, TypeError, OSError, ShellSandboxError) as error:
