@@ -701,6 +701,7 @@ class OceanusApp(App, inherit_bindings=False):
                 reasoning=reasoning,
                 permission_mode=permission_mode,
                 max_turns=max_turns,
+                workspace=self.workspace,
             )
         except Exception as error:
             message = f"{type(error).__name__}: {error}"

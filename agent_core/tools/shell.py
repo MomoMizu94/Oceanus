@@ -53,11 +53,15 @@ def _preview_output(output: dict, *, capture_incomplete: bool = False) -> str:
 
 
 def run_shell(command: str, *, on_approval: Callable[[str, str], bool] | None = None,
-              full_access: bool = False) -> str:
-    """ Run a command after its approval callback accepts it """
+              full_access: bool = False, workspace_root: Path | None = None) -> str:
+    """ Run a command in the workspace after its approval callback accepts it """
     if type(full_access) is not bool:
         raise ValueError("full_access must be a boolean")
-    working_directory = str(Path.cwd())
+    # Direct callers without a workspace keep the old current-directory behavior
+    if workspace_root is None:
+        working_directory = str(Path.cwd())
+    else:
+        working_directory = str(workspace_root)
 
     if on_approval is None:
         return "Command denied: no approval handler was supplied. Nothing was executed."

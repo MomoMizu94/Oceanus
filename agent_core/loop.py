@@ -8,11 +8,14 @@ from copy import deepcopy
 from agent_core.model_client import (
     call_model, DEFAULT_MODEL, QWEN_Q4_MODEL, ModelResponseError, ModelOutputTruncatedError,
 )
-from agent_core.tools.registry import get_tool_function, get_tool_schemas, TOOL_REGISTRY
+from agent_core.tools.registry import (
+    get_tool_function, get_tool_runtime, get_tool_schemas, has_structured_result, TOOL_REGISTRY,
+)
+from agent_core.tools.context import ToolContext, build_tool_arguments
 from agent_core.tools.reddit import RedditLookupScope
 from agent_core.shell_sandbox import ShellSandboxError
 from agent_core.compaction_runtime import compact_before_request
-from agent_core.turn_budget import build_turn_budget_request
+from agent_core.turn_budget import build_turn_budget_request, remove_runtime_notes
 from agent_core.tool_progress import describe_tool_outcome
 from agent_core.output_recovery import (
     MAX_OUTPUT_RECOVERY_ATTEMPTS, RECOVERY_FINAL_GUIDANCE, RECOVERY_STEP_GUIDANCE,
@@ -54,8 +57,12 @@ def run_agent(
         on_checkpoint_failure: Callable[[], None] | None = None,
         permission_mode: PermissionMode | str = PermissionMode.ASK,
         followups_waiting: Callable[[], bool] | None = None,
+        workspace: Path | None = None,
         ) -> str | None:
-    """Run a task. Return None for a requested handoff after a complete tool batch."""
+    """Run a task. Return None for a requested handoff after a complete tool batch.
+
+    Tools work in workspace, or in the current directory when it is None.
+    """
 
     permission_mode = PermissionMode(permission_mode)
 
@@ -141,8 +148,11 @@ def run_agent(
             # Keep submitted attachments separate from the editable draft
             user_message["attachments"] = deepcopy(attachments)
 
-    # Get current workspace path
-    workspace_root = Path.cwd().resolve()
+    # Tools receive the workspace explicitly, so they don't depend on the current directory
+    if workspace is None:
+        workspace_root = Path.cwd().resolve()
+    else:
+        workspace_root = Path(workspace).resolve()
 
     if conversation_history is None:
         conversation_history = []
@@ -210,6 +220,27 @@ def run_agent(
         current_prompts.append(message["content"])
     reddit_scope = RedditLookupScope(current_prompts)
 
+    # The registry picks which of these values each tool receives
+    tool_context = ToolContext(
+        workspace_root=workspace_root,
+        active_model=model,
+        full_access=permission_mode == PermissionMode.FULL,
+        require_write_approval=permission_mode == PermissionMode.READ_ONLY,
+        should_cancel=cancel_requested,
+        report_progress=report_progress,
+        shell_approval=request_shell_approval,
+        file_approval=request_file_approval,
+        sensitive_approval=request_sensitive_approval,
+        edit_approval=request_edit_approval,
+        search_approval=request_search_approval,
+        discovery_approval=request_discovery_approval,
+        web_approval=request_web_approval,
+        fetch_approval=request_fetch_approval,
+        render_approval=request_render_approval,
+        pdf_fetch_approval=request_pdf_fetch_approval,
+        reddit_scope=reddit_scope,
+    )
+
     compacted_this_task = False
     recovery_attempts = 0
     recovery_pending = False
@@ -266,6 +297,8 @@ def run_agent(
                     retained_messages.pop(0)
                 if final_recovery_turn:
                     retained_messages.pop()
+                # Turn-budget notes sit near the end of the request, not in the system message
+                remove_runtime_notes(retained_messages)
                 active_messages[:] = retained_messages
             # Compaction's own checkpoint
             if compacted:
@@ -355,25 +388,8 @@ def run_agent(
                 report_progress(f"Progress: {summary}. Next request: {display_name}.")
                 recent_outcomes.clear()
             arguments = None
-            is_file_tool = tool_name in ("read_file",
-                                         "profile_csv",
-                                         "lookup_csv_records",
-                                         "generate_image",
-                                         "analyze_csv",
-                                         "export_csv_report",
-                                         "export_csv_chart",
-                                         "read_pdf",
-                                         "read_file_lines",
-                                         "write_file",
-                                         "list_directory",
-                                         "search_files",
-                                         "edit_file",
-                                         "export_pdf",
-                                         "export_canvas",
-                                         "find_files",)
-            # Web content can contain errors
-            # Keep operation's status separate from content returned by search
-            uses_structured_result = is_file_tool or tool_name in ("web_search", "search_reddit", "fetch_page", "fetch_pdf", "render_page")
+            # File and web content can contain error words, so keep the operation's status separate
+            uses_structured_result = has_structured_result(tool_name)
             file_result = None
 
             if checkpoint_error is not None or image_cleanup_error is not None or cancel_requested():
@@ -397,88 +413,9 @@ def run_agent(
                     report_progress(f"Running tool: {tool_name}")
                     arguments = json.loads(tool_call.function.arguments)
                     tool_function = get_tool_function(tool_name)
-                    
-                    if tool_name == "run_shell":
-                        result = tool_function(
-                            **arguments, on_approval=request_shell_approval,
-                            full_access=permission_mode == PermissionMode.FULL,
-                        )
-                    elif tool_name == "search_reddit":
-                        result = tool_function(**arguments, on_web_approval=request_web_approval,
-                                               lookup_scope=reddit_scope)
-                    elif tool_name == "web_search":
-                        # Supply Oceanus' callback
-                        result = tool_function(**arguments, on_web_approval=request_web_approval)
-                    elif tool_name == "fetch_page":
-                        # Only Oceanus supplies approval and cancellation callbacks
-                        result = tool_function(
-                            **arguments,
-                            on_fetch_approval=request_fetch_approval,
-                            should_cancel=cancel_requested,
-                        )
-                    elif tool_name == "render_page":
-                        result = tool_function(
-                            **arguments, on_fetch_approval=request_render_approval,
-                            should_cancel=cancel_requested,
-                        )
-                    elif tool_name == "fetch_pdf":
-                        result = tool_function(
-                            **arguments, on_fetch_approval=request_pdf_fetch_approval,
-                            should_cancel=cancel_requested,
-                        )
-                    elif tool_name in ("read_pdf", "profile_csv", "lookup_csv_records"):
-                        result = tool_function(
-                            **arguments, workspace_root=workspace_root,
-                            on_file_approval=request_file_approval,
-                            on_sensitive_approval=request_sensitive_approval,
-                            should_cancel=cancel_requested,
-                        )
-                    elif tool_name == "find_files":
-                        result = tool_function(**arguments, workspace_root=workspace_root, on_discovery_approval=request_discovery_approval)
-                    elif tool_name == "search_files":
-                        result = tool_function(**arguments, workspace_root=workspace_root, on_search_approval=request_search_approval)
-                    elif tool_name == "generate_image":
-                        result = tool_function(
-                            **arguments, workspace_root=workspace_root, active_model=model,
-                            on_file_approval=request_file_approval,
-                            on_sensitive_approval=request_sensitive_approval,
-                            should_cancel=cancel_requested, on_progress=report_progress,
-                            require_write_approval=permission_mode == PermissionMode.READ_ONLY,
-                        )
-                    elif tool_name in ("export_pdf", "export_canvas", "analyze_csv", "export_csv_report", "export_csv_chart"):
-                        result = tool_function(
-                            **arguments,
-                            require_write_approval=permission_mode == PermissionMode.READ_ONLY,
-                            workspace_root=workspace_root,
-                            on_file_approval=request_file_approval,
-                            on_sensitive_approval=request_sensitive_approval,
-                            should_cancel=cancel_requested,
-                        )
-                    elif tool_name == "write_file":
-                        result = tool_function(
-                            **arguments, workspace_root=workspace_root,
-                            on_file_approval=request_file_approval,
-                            on_sensitive_approval=request_sensitive_approval,
-                            require_write_approval=permission_mode == PermissionMode.READ_ONLY,
-                        )
-                    elif tool_name == "edit_file":
-                        result = tool_function(
-                            **arguments,
-                            workspace_root=workspace_root,
-                            on_file_approval=request_file_approval,
-                            on_edit_approval=request_edit_approval,
-                            should_cancel=cancel_requested,
-                            on_sensitive_approval=request_sensitive_approval,
-                        )
-                    elif is_file_tool:
-                        result = tool_function(
-                            **arguments,
-                            workspace_root=workspace_root,
-                            on_file_approval=request_file_approval,
-                            on_sensitive_approval=request_sensitive_approval
-                        )
-                    else:
-                        result = tool_function(**arguments)
+                    # Add the approvals, workspace and other runtime values this tool declares
+                    call_arguments = build_tool_arguments(arguments, get_tool_runtime(tool_name), tool_context)
+                    result = tool_function(**call_arguments)
 
                 except (ValueError, KeyError, TypeError, OSError, ShellSandboxError) as error:
                     if isinstance(error, ImageCleanupError):

@@ -204,5 +204,6 @@ def main() -> None:
         on_fetch_approval=approve_page_fetch,
         on_render_approval=approve_page_render,
         on_pdf_fetch_approval=approve_pdf_fetch,
+        workspace=workspace,
     )
     print("Agent:", answer)

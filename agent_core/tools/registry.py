@@ -27,9 +27,23 @@ from agent_core.pdf_read_limits import MAX_PDF_PAGES, MAX_PDF_READ_CHARS
 from agent_core.report_limits import MAX_MARKDOWN_CHARS, MAX_REPORT_TITLE_CHARS
 
 
+# "runtime" maps each tool keyword to the ToolContext field the loop passes in it.
+# The model never sees or sets these values.
+FILE_ACCESS = {
+    "workspace_root": "workspace_root",
+    "on_file_approval": "file_approval",
+    "on_sensitive_approval": "sensitive_approval",
+}
+CANCELLABLE_FILE_ACCESS = {**FILE_ACCESS, "should_cancel": "should_cancel"}
+FILE_EXPORT = {**CANCELLABLE_FILE_ACCESS, "require_write_approval": "require_write_approval"}
+
+# "structured_result" tools get the {"tool", "status", "content"} envelope, so
+# error words inside file or page text can't be mistaken for a failed operation
 TOOL_REGISTRY = {
     "generate_image": {
         "handler": generate_image,
+        "runtime": {**FILE_EXPORT, "active_model": "active_model", "on_progress": "report_progress"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -53,6 +67,8 @@ TOOL_REGISTRY = {
     },
     "lookup_csv_records": {
         "handler": lookup_csv_records,
+        "runtime": CANCELLABLE_FILE_ACCESS,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -93,6 +109,8 @@ TOOL_REGISTRY = {
     },
     "export_csv_chart": {
         "handler": export_csv_chart,
+        "runtime": FILE_EXPORT,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -128,6 +146,8 @@ TOOL_REGISTRY = {
     },
     "profile_csv": {
         "handler": profile_csv,
+        "runtime": CANCELLABLE_FILE_ACCESS,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -147,6 +167,8 @@ TOOL_REGISTRY = {
     },
     "analyze_csv": {
         "handler": analyze_csv,
+        "runtime": FILE_EXPORT,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -200,6 +222,8 @@ TOOL_REGISTRY = {
     },
     "export_csv_report": {
         "handler": export_csv_report,
+        "runtime": FILE_EXPORT,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -221,6 +245,8 @@ TOOL_REGISTRY = {
     "read_file": {
         # Keep the callable locally; only the schema is sent to the model.
         "handler": read_file_page,
+        "runtime": FILE_ACCESS,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -268,6 +294,8 @@ TOOL_REGISTRY = {
     },
     "read_pdf": {
         "handler": read_pdf,
+        "runtime": CANCELLABLE_FILE_ACCESS,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -304,6 +332,8 @@ TOOL_REGISTRY = {
     },
     "read_file_lines": {
         "handler": read_file_lines,
+        "runtime": FILE_ACCESS,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -352,6 +382,8 @@ TOOL_REGISTRY = {
     },
     "write_file": {
         "handler": write_file,
+        "runtime": {**FILE_ACCESS, "require_write_approval": "require_write_approval"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -386,6 +418,8 @@ TOOL_REGISTRY = {
     },
     "run_shell": {
         "handler": run_shell,
+        "runtime": {"workspace_root": "workspace_root", "on_approval": "shell_approval", "full_access": "full_access"},
+        "structured_result": False,
         "schema": {
             "type": "function",
             "function": {
@@ -428,6 +462,8 @@ TOOL_REGISTRY = {
     },
     "list_directory": {
         "handler": list_directory,
+        "runtime": FILE_ACCESS,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -469,6 +505,8 @@ TOOL_REGISTRY = {
     },
     "search_files": {
         "handler": search_files,
+        "runtime": {"workspace_root": "workspace_root", "on_search_approval": "search_approval"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -517,6 +555,8 @@ TOOL_REGISTRY = {
     },
     "edit_file": {
         "handler": edit_file,
+        "runtime": {**CANCELLABLE_FILE_ACCESS, "on_edit_approval": "edit_approval"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -561,6 +601,8 @@ TOOL_REGISTRY = {
     },
     "find_files": {
         "handler": find_files,
+        "runtime": {"workspace_root": "workspace_root", "on_discovery_approval": "discovery_approval"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -604,6 +646,8 @@ TOOL_REGISTRY = {
     },
     "search_reddit": {
         "handler": search_reddit,
+        "runtime": {"on_web_approval": "web_approval", "lookup_scope": "reddit_scope"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -622,6 +666,8 @@ TOOL_REGISTRY = {
     },
     "web_search": {
         "handler": web_search,
+        "runtime": {"on_web_approval": "web_approval"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -656,6 +702,8 @@ TOOL_REGISTRY = {
     },
     "fetch_page": {
         "handler": fetch_page,
+        "runtime": {"on_fetch_approval": "fetch_approval", "should_cancel": "should_cancel"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -693,6 +741,8 @@ TOOL_REGISTRY = {
     },
     "render_page": {
         "handler": render_page,
+        "runtime": {"on_fetch_approval": "render_approval", "should_cancel": "should_cancel"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -710,6 +760,8 @@ TOOL_REGISTRY = {
     },
     "fetch_pdf": {
         "handler": fetch_pdf,
+        "runtime": {"on_fetch_approval": "pdf_fetch_approval", "should_cancel": "should_cancel"},
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -747,6 +799,8 @@ TOOL_REGISTRY = {
     },
     "export_pdf": {
         "handler": export_pdf,
+        "runtime": FILE_EXPORT,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -796,6 +850,8 @@ TOOL_REGISTRY = {
     },
     "export_canvas": {
         "handler": export_canvas,
+        "runtime": FILE_EXPORT,
+        "structured_result": True,
         "schema": {
             "type": "function",
             "function": {
@@ -857,3 +913,16 @@ def get_tool_schemas(allowed_tools: set[str] | frozenset[str] | None = None) -> 
 def get_tool_function(name: str) -> Callable[..., str]:
     """ Look up a registered function, raising KeyError for unknown tools """
     return TOOL_REGISTRY[name]["handler"]
+
+
+def get_tool_runtime(name: str) -> dict[str, str]:
+    """ Return {tool keyword: ToolContext field} for a registered tool """
+    return TOOL_REGISTRY[name]["runtime"]
+
+
+def has_structured_result(name: str) -> bool:
+    """ Unknown tools get plain text results, like run_shell """
+    tool = TOOL_REGISTRY.get(name)
+    if tool is None:
+        return False
+    return tool["structured_result"]
