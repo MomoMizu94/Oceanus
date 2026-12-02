@@ -8,6 +8,7 @@ import os
 
 import httpx
 
+from agent_core.cancellable_http import CancellableTransport, cancel_when
 from agent_core.chat_reply import (
     ChatResponse, Choice, ModelConnectionError, ModelTimeoutError, OllamaStatus, ReplyMessage,
     ToolCall, ToolFunction, Usage, new_tool_call_id,
@@ -142,14 +143,103 @@ def post_chat(base_url: str, payload: dict, timeout_seconds: float) -> str:
     except httpx.HTTPError as error:
         raise ModelConnectionError(f"Could not reach Ollama at {base_url}: {error}") from error
     if response.status_code >= 400:
-        # Ollama usually explains the problem in an "error" field
-        detail = response.text.strip()
-        try:
-            detail = response.json().get("error", detail)
-        except (ValueError, AttributeError):
-            pass
-        raise ModelConnectionError(f"Ollama returned HTTP {response.status_code}: {detail}")
+        raise ModelConnectionError(f"Ollama returned HTTP {response.status_code}: {error_detail(response)}")
     return response.text
+
+
+def error_detail(response: httpx.Response) -> str:
+    """ Return Ollama's explanation of a failed request """
+    # Ollama usually explains the problem in an "error" field
+    detail = response.text.strip()
+    try:
+        detail = response.json().get("error", detail)
+    except (ValueError, AttributeError):
+        pass
+    return detail
+
+
+def open_chat_stream(base_url: str, payload: dict, timeout_seconds: float, should_cancel=None):
+    """ Send a streaming chat request and yield each line Ollama sends """
+    # This is the only streaming function here that uses the network.
+    # Tests replace it with a list of recorded lines.
+    # Each line is one small JSON object, with a few words of thinking or text.
+    # When should_cancel turns true, the connection is cut and InterruptedError is raised.
+    timeout = httpx.Timeout(timeout_seconds, connect=min(CONNECT_TIMEOUT_SECONDS, timeout_seconds))
+    transport = CancellableTransport()
+    try:
+        with httpx.Client(transport=transport, timeout=timeout) as client, cancel_when(should_cancel, transport):
+            with client.stream("POST", f"{base_url}/api/chat", json=payload) as response:
+                if response.status_code >= 400:
+                    response.read()
+                    raise ModelConnectionError(
+                        f"Ollama returned HTTP {response.status_code}: {error_detail(response)}"
+                    )
+                for line in response.iter_lines():
+                    if transport.cancelled:
+                        break
+                    if line.strip():
+                        yield line
+    except httpx.TimeoutException as error:
+        if transport.cancelled:
+            raise InterruptedError("The model request was cancelled") from None
+        raise ModelTimeoutError(f"Ollama at {base_url} did not answer within {timeout_seconds:g} seconds") from error
+    except httpx.HTTPError as error:
+        if transport.cancelled:
+            raise InterruptedError("The model request was cancelled") from None
+        raise ModelConnectionError(f"Could not reach Ollama at {base_url}: {error}") from error
+    if transport.cancelled:
+        raise InterruptedError("The model request was cancelled")
+
+
+def read_stream(lines, on_delta=None) -> dict:
+    """ Join Ollama's streamed lines into the same answer a non-streamed request gets """
+    # on_delta(kind, text) gets each new piece as it arrives. kind is "thinking" or "content".
+    thinking_parts = []
+    content_parts = []
+    tool_calls = []
+    last_line = {}
+    for line in lines:
+        try:
+            chunk = json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ModelConnectionError(f"Ollama sent a line that wasn't valid JSON: {error}") from None
+        if not isinstance(chunk, dict):
+            raise ModelConnectionError("Ollama sent a line that wasn't a JSON object")
+        # Ollama can report a problem in the middle of a stream, after a successful start
+        if "error" in chunk:
+            raise ModelConnectionError(f"Ollama reported an error: {chunk['error']}")
+        message = chunk.get("message") or {}
+        thinking = message.get("thinking")
+        if isinstance(thinking, str) and thinking:
+            thinking_parts.append(thinking)
+            if on_delta is not None:
+                on_delta("thinking", thinking)
+        content = message.get("content")
+        if isinstance(content, str) and content:
+            content_parts.append(content)
+            if on_delta is not None:
+                on_delta("content", content)
+        # A tool call arrives whole, in one line
+        calls = message.get("tool_calls")
+        if isinstance(calls, list):
+            tool_calls.extend(calls)
+        # Only the last line has "done": true, the stop reason and the token counts
+        if chunk.get("done") is True:
+            last_line = chunk
+
+    joined_message = {"role": "assistant", "content": "".join(content_parts)}
+    if thinking_parts:
+        joined_message["thinking"] = "".join(thinking_parts)
+    if tool_calls:
+        joined_message["tool_calls"] = tool_calls
+    # A stream that stopped early has no "done" line. Its stop reason then stays empty,
+    # and Oceanus refuses the reply the same way it refuses an unfinished non-streamed answer.
+    answer = {}
+    for key, value in last_line.items():
+        if key != "message":
+            answer[key] = value
+    answer["message"] = joined_message
+    return answer
 
 
 def read_status(data: dict) -> OllamaStatus:
@@ -171,7 +261,7 @@ def read_status(data: dict) -> OllamaStatus:
 
 
 def parse_reply(raw_text: str, model: str) -> ChatResponse:
-    """ Turn Ollama's answer into a reply object """
+    """ Turn Ollama's answer text into a reply object """
     try:
         data = json.loads(raw_text)
     except json.JSONDecodeError as error:
@@ -179,6 +269,12 @@ def parse_reply(raw_text: str, model: str) -> ChatResponse:
         raise ModelConnectionError(f"Ollama's answer wasn't valid JSON: {error}") from None
     if not isinstance(data, dict):
         raise ModelConnectionError("Ollama's answer wasn't a JSON object")
+    return parse_data(data, model)
+
+
+def parse_data(data: dict, model: str) -> ChatResponse:
+    """ Turn Ollama's answer into a reply object """
+    # Streamed and non-streamed answers both end here, so they give the same reply
     message = data.get("message") or {}
 
     tool_calls = []
@@ -219,13 +315,13 @@ def complete(
     model: str, messages: list[dict], tools: list[dict] | None = None, *,
     max_completion_tokens: int, stream: bool = False, num_ctx: int | None = None,
     think=None, timeout: float | None = None, keep_alive=None, max_retries: int | None = None,
-    answer_schema: dict | None = None, **sampling,
+    answer_schema: dict | None = None, on_delta=None, should_cancel=None, **sampling,
 ) -> ChatResponse:
     """ Send one chat request to Ollama and return the reply """
     # max_retries is accepted so both clients take the same options.
     # It's ignored, because Oceanus never retries local requests.
-    if stream:
-        raise ValueError("Streaming isn't supported yet")
+    # With stream=True, on_delta(kind, text) sees the reply as it's written,
+    # and should_cancel() can stop the request at any moment.
     unknown = sorted(set(sampling) - set(SAMPLING_OPTIONS))
     if unknown:
         raise TypeError(f"Unsupported Ollama options: {', '.join(unknown)}")
@@ -234,5 +330,15 @@ def complete(
         model, messages, tools=tools, num_predict=max_completion_tokens, num_ctx=num_ctx,
         think=think, keep_alive=keep_alive, sampling=sampling, answer_schema=answer_schema,
     )
-    raw_text = post_chat(ollama_base_url(), payload, timeout or DEFAULT_TIMEOUT_SECONDS)
+    timeout_seconds = timeout or DEFAULT_TIMEOUT_SECONDS
+    if stream:
+        payload["stream"] = True
+        lines = open_chat_stream(ollama_base_url(), payload, timeout_seconds, should_cancel)
+        try:
+            answer = read_stream(lines, on_delta)
+        finally:
+            # Close the connection now, even when a broken line stopped the reading
+            lines.close()
+        return parse_data(answer, model)
+    raw_text = post_chat(ollama_base_url(), payload, timeout_seconds)
     return parse_reply(raw_text, model)
