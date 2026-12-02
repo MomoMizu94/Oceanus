@@ -62,6 +62,7 @@ def run_agent(
         workspace: Path | None = None,
         skill_loader: SkillLoader | None = None,
         image_profile: str = "",
+        on_model_stream: Callable[[str, str], None] | None = None,
         ) -> str | None:
     """ Run one task and return the model's final answer """
     # It returns None instead when queued user messages should take over.
@@ -69,6 +70,9 @@ def run_agent(
     # Tools work in the workspace folder, or in the current folder when workspace is None.
     # With a skill_loader, the model starts with the core tools and load_skill.
     # Without one, the model gets every allowed tool from the start.
+    # on_model_stream(event, text) follows each reply as the model writes it.
+    # The events are "start", then "thinking" and "content" pieces, then "end".
+    # The text of "end" is "kept" for a whole reply, or "discarded" when it was cancelled, cut off or failed.
 
     permission_mode = PermissionMode(permission_mode)
 
@@ -104,6 +108,28 @@ def run_agent(
             return False
 
         return should_cancel()
+
+    def request_reply(request_messages, request_tools):
+        """ Ask the model for its next reply and report the reply's start and end """
+        if on_model_stream is None:
+            return call_model(
+                request_messages, model=model, allowed_tools=request_tools,
+                reasoning=request_reasoning, should_cancel=should_cancel,
+            )
+        on_model_stream("start", "")
+        reply = None
+        try:
+            reply = call_model(
+                request_messages, model=model, allowed_tools=request_tools,
+                reasoning=request_reasoning, should_cancel=should_cancel, on_delta=on_model_stream,
+            )
+        finally:
+            # The pieces are already on screen, so the screen needs to know whether to keep them
+            if reply is None:
+                on_model_stream("end", "discarded")
+            else:
+                on_model_stream("end", "kept")
+        return reply
 
     def request_file_approval(operation: str, path: str) -> bool:
         return decide("file", on_file_approval, operation, path)
@@ -343,12 +369,7 @@ def run_agent(
             if final_recovery_turn:
                 # Qwen treats a trailing user-role message as a request to answer the tool results
                 request_messages[-1] = {"role": "user", "content": RECOVERY_FINAL_GUIDANCE}
-            reply = call_model(
-                request_messages,
-                model=model,
-                allowed_tools=request_tools,
-                reasoning=request_reasoning,
-            )
+            reply = request_reply(request_messages, request_tools)
         except InterruptedError:
             return "Task cancelled."
         except ModelOutputTruncatedError as error:

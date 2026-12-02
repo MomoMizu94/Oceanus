@@ -254,11 +254,18 @@ def call_completion(
         output_tokens: int | None = None,
         timeout_seconds: float | None = None,
         allow_retries: bool = True,
+        should_cancel=None,
+        on_delta=None,
 ):
     """ Make one model request and return full response """
     """ Preserve Ollama's native stop reason """
+    # should_cancel() lets Esc close the request while the model is still working.
+    # on_delta(kind, text) gets each piece of thinking or text as it arrives.
     if type(allow_retries) is not bool:
         raise ValueError("allow_retries must be a boolean!")
+    for name, callback in (("should_cancel", should_cancel), ("on_delta", on_delta)):
+        if callback is not None and not callable(callback):
+            raise ValueError(f"{name} must be a function!")
 
     if reasoning is not None:
         if not model.startswith("ollama_chat/"):
@@ -317,12 +324,19 @@ def call_completion(
         # max_retries=0 turns off the openai package's retries. Ollama requests are never retried.
         extra_options["max_retries"] = 0
 
+    # Only a streamed request can be stopped halfway or shown as it arrives.
+    # Callers that need neither, such as the HTTP API, keep the plain request.
+    stream = should_cancel is not None or on_delta is not None
+    if stream:
+        extra_options["should_cancel"] = should_cancel
+        extra_options["on_delta"] = on_delta
+
     response = completion(
         model=model,
         messages=request_messages,
         tools=tools or None,
         max_completion_tokens=output_limit,
-        stream=False,
+        stream=stream,
         **extra_options
     )
 
@@ -366,11 +380,14 @@ def call_model(
     *,
     allowed_tools: set[str] | frozenset[str] | None = None,
     reasoning: str | bool | None = None,
+    should_cancel=None,
+    on_delta=None,
 ):
     """ Return assistant message for agent loop """
     response = call_completion(
         conversation_history, model=model,
         allowed_tools=allowed_tools, reasoning=reasoning,
+        should_cancel=should_cancel, on_delta=on_delta,
     )
     choice = response.choices[0]
 
