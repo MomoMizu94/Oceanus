@@ -11,6 +11,7 @@ dependencies = [
     "litellm",
     "httpx>=0.28.1",
     "openai>=2.54.0",
+    "tiktoken>=0.14.0",
     "fastapi",
     "uvicorn",
     "pydantic",
@@ -35,4 +36,4 @@ include = ["agent_core*", "agents*"]
 # Keep the coding agent's prompt and settings available after installation.
 [tool.setuptools.package-data]
 "agents.coding" = ["*.md", "*.yaml", "skills/*/SKILL.md"]
-"agent_core" = ["assets/greeting.png", "assets/greeting-avatar.png"]
+"agent_core" = ["assets/greeting.png", "assets/greeting-avatar.png", "assets/cl100k_base.tiktoken"]

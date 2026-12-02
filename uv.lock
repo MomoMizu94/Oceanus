@@ -1700,6 +1700,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "textual" },
     { name = "textual-image" },
+    { name = "tiktoken" },
     { name = "uvicorn" },
     { name = "weasyprint" },
 ]
@@ -1725,6 +1726,7 @@ requires-dist = [
     { name = "pyyaml", specifier = ">=6" },
     { name = "textual" },
     { name = "textual-image", specifier = ">=0.14.4,<0.15" },
+    { name = "tiktoken", specifier = ">=0.14.0" },
     { name = "uvicorn" },
     { name = "weasyprint", specifier = ">=70,<71" },
 ]

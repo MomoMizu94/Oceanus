@@ -1,11 +1,26 @@
+import base64
+import hashlib
 import json
 import math
 
-from litellm import token_counter
 from copy import deepcopy
+from functools import cache
+from pathlib import Path
+
+import tiktoken
 
 
 MAX_COMPACTION_SUMMARY_CHARS = 6000
+
+# OpenAI's cl100k tokenizer, the same one LiteLLM used to count tokens for every model.
+# It isn't Qwen's own tokenizer, but it counted more tokens than Qwen in every recorded request.
+# The file comes with Oceanus, so counting never downloads anything.
+CL100K_FILE = Path(__file__).parent / "assets" / "cl100k_base.tiktoken"
+# The checksum of the file OpenAI publishes. A changed or damaged file is refused.
+CL100K_SHA256 = "223921b76ee99bde995b7ff738513eef100fb51d18c93597a113bcffe865b2a7"
+# The rule cl100k uses to cut text into words, numbers and symbols before counting.
+# Copied from tiktoken's own cl100k definition.
+CL100K_PATTERN = r"""'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}++|\p{N}{1,3}+| ?[^\s\p{L}\p{N}]++[\r\n]*+|\s++$|\s*[\r\n]|\s+(?!\S)|\s"""
 
 COMPACTION_SUMMARY_PROMPT = f"""Write a factual handoff summary for a coding agent.
 The user message contains JSON with current_task and older_messages.
@@ -42,6 +57,33 @@ def should_compact(input_tokens: int, context_tokens: int, output_tokens: int, *
 
     # Start compacting at the threshold, before the context fills
     return input_tokens >= input_limit
+
+@cache
+def cl100k_encoding() -> tiktoken.Encoding:
+    """ Load the cl100k tokenizer from the file that comes with Oceanus """
+    # @cache keeps the loaded tokenizer, so the file is read only once per run
+    data = CL100K_FILE.read_bytes()
+    if hashlib.sha256(data).hexdigest() != CL100K_SHA256:
+        raise ValueError(f"{CL100K_FILE} doesn't match the published cl100k tokenizer file!")
+
+    # Each line holds one token in base64 and its number, such as "IQ== 0"
+    token_numbers = {}
+    for line in data.splitlines():
+        if not line:
+            continue
+        token, number = line.split()
+        token_numbers[base64.b64decode(token)] = int(number)
+
+    # Special markers such as <|endoftext|> are left out, so text containing them counts as plain text
+    return tiktoken.Encoding(
+        name="cl100k_base", pat_str=CL100K_PATTERN, mergeable_ranks=token_numbers, special_tokens={},
+    )
+
+def token_counter(*, model: str, text: str) -> int:
+    """ Count the cl100k tokens in a text """
+    # The count is the same for every model, as it was with LiteLLM.
+    # The model argument lets a model use its own tokenizer later.
+    return len(cl100k_encoding().encode_ordinary(text))
 
 def estimate_request_tokens(messages: list[dict], tools: list[dict] | None, *, model: str, image_tokens_per_image: int | None = None) -> int:
     """ Estimate request text and reserve separate space for images """

@@ -1,0 +1,2 @@
+# Show the tokenizer data file as a binary change, so diffs and git log -p skip its 100,000 lines
+agent_core/assets/cl100k_base.tiktoken -diff
