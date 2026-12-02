@@ -142,7 +142,8 @@ def generate_compaction_summary(
         reasoning=reasoning,
         output_tokens=COMPACTION_OUTPUT_TOKENS,
         timeout_seconds=COMPACTION_TIMEOUT_SECONDS,
-        allow_retries=False
+        allow_retries=False,
+        should_cancel=should_cancel,
     )
     check_cancelled()
 

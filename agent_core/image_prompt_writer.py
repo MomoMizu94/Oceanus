@@ -113,10 +113,12 @@ def write_image_prompt(
     try:
         # keep_alive=0 tells Ollama to unload the writer right after it answers.
         # The image seed also makes the written prompt repeatable.
+        # With a cancel check, the request streams so that Esc can stop it halfway.
         reply = ollama_chat.complete(
             "ollama_chat/" + model, messages, max_completion_tokens=OUTPUT_TOKENS,
             num_ctx=CONTEXT_TOKENS, think=False, keep_alive=0, answer_schema=PROMPT_SCHEMA,
             timeout=max(1.0, deadline - time.monotonic()), seed=seed,
+            stream=should_cancel is not None, should_cancel=should_cancel,
         )
     except ModelConnectionError as error:
         # The tool loop reports OSError to the chat model instead of stopping the task
