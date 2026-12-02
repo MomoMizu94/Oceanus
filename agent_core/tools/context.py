@@ -1,4 +1,4 @@
-"""Runtime values that Oceanus gives to tools, separate from the model's arguments"""
+""" Values that Oceanus gives to tools, apart from what the model sends """
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,13 +6,10 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class ToolContext:
-    """Everything the runtime can hand to a tool during one task.
-
-    Each registry entry lists the fields its tool receives and the keyword
-    each one uses. The approval functions already include the permission mode
-    and cancellation checks. The model's own arguments can never set these
-    values.
-    """
+    """ Everything Oceanus can give a tool during one task """
+    # Each tool picks the fields it needs in the tool list (registry.py).
+    # The approval functions already apply the permission mode and check for cancelling.
+    # The model can't set any of these values itself.
     workspace_root: Path
     active_model: str
     # Only Full Access mode runs shell commands on the host
@@ -33,20 +30,19 @@ class ToolContext:
     pdf_fetch_approval: Callable[[str], bool]
     # Limits Reddit lookups to the boards the user named in this task
     reddit_scope: object
-    # Tracks loaded skills; None when the run offers every tool and no load_skill
+    # Keeps track of which skills are loaded. It is None when skills aren't in use.
     skill_loader: object = None
 
 
 def build_tool_arguments(model_arguments: object, runtime: dict[str, str], context: ToolContext) -> dict:
-    """Combine the model's arguments with the runtime values one tool receives.
-
-    runtime maps each tool keyword to a ToolContext field, for example
-    {"on_file_approval": "file_approval"}.
-    """
+    """ Add Oceanus's values to the arguments the model sent """
+    # runtime says which value goes into which parameter.
+    # For example {"on_file_approval": "file_approval"} passes the file approval function
+    # as the tool's on_file_approval parameter.
     if not isinstance(model_arguments, dict):
         raise TypeError("Tool arguments must be a JSON object")
 
-    # Stop the model from supplying a value the runtime controls, such as full_access
+    # The model must not set values that Oceanus controls, such as full_access
     blocked_names = []
     for keyword in runtime:
         if keyword in model_arguments:

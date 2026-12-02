@@ -21,7 +21,7 @@ source .venv/bin/activate
 
 Choose how you want to run the model before sending your first prompt.
 
-- For **local inference**, start Ollama with a locally installed model that supports tool calls. Oceanus lists models from `127.0.0.1:11434`, but LiteLLM uses `OLLAMA_API_BASE` for inference. To keep model requests on this machine, leave that variable unset or run `export OLLAMA_API_BASE=http://127.0.0.1:11434` in the shell where you launch Oceanus. A remote endpoint receives the active conversation and tool results, including history restored with `/continue`.
+- For **local inference**, start Ollama with a locally installed model that supports tool calls. Oceanus uses the Ollama server at `127.0.0.1:11434` for listing and running models. To use another server, set `OLLAMA_API_BASE` in the shell where you launch Oceanus. A remote endpoint receives the active conversation and tool results, including history restored with `/continue`.
 - For **OpenAI**, set `OPENAI_API_KEY` in the shell where you launch Oceanus, then select the OpenAI model. With this option, the conversation and tool results used by the model go to the API.
 
 With the virtual environment still active, change into the directory you want Oceanus to work in. For a first run, you can use an empty folder.

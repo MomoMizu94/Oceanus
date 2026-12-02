@@ -1,9 +1,9 @@
-"""Typed arguments for each tool. The registry builds the model-facing schemas from these.
+""" The arguments each tool accepts """
 
-Field order, limits and descriptions are part of what the model sees, so
-change them on purpose. tests/check_tool_schemas_generated.py compares the
-generated schemas with a saved copy.
-"""
+# Oceanus turns these classes into the tool descriptions the model reads.
+# The order of the fields, their limits and their descriptions are all part of
+# what the model sees, so change them on purpose.
+# tests/check_tool_schemas_generated.py compares the result with a saved copy.
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,20 +17,19 @@ from agent_core.tools.web import MAX_QUERY_CHARS
 
 
 class ToolArguments(BaseModel):
-    """Base for tool arguments: unknown fields are rejected and types are not converted.
-
-    A field with a default matches a tool parameter with the same default. The
-    schema still lists it as required, but local models may leave it out and the
-    tool then uses its own default.
-    """
-    # strict: a JSON string "8000" is not accepted where the schema says integer
+    """ Shared rules for every tool's arguments """
+    # extra="forbid" rejects argument names the tool doesn't have.
+    # strict=True rejects values of the wrong type. For example, the text "8000"
+    # isn't accepted where a whole number is expected.
+    # Some fields have a default value. Local models may leave those fields out,
+    # and the tool then uses the same default.
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
 Delimiter = Literal["comma", "semicolon", "tab", "pipe"]
 DecimalSeparator = Literal[".", ","]
 ColumnIndex = Annotated[int, Field(ge=0)]
-# Literal accepts a tuple of values, which keeps the enum in sync with csv_records
+# The allowed filter names come from csv_records.py, so this list never falls out of date
 FilterOperator = Literal[FILTER_OPERATORS]
 
 

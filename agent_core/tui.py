@@ -668,7 +668,7 @@ class OceanusApp(App, inherit_bindings=False):
                 coding_prompt, task, available_tools=TOOL_REGISTRY, workspace=self.workspace,
                 earlier_tasks=earlier_tasks,
             )
-            # List the skills the model can load itself; their tools are added when it loads one
+            # Tell the model which skills it can load. A skill's tools appear once it is loaded.
             coding_prompt, skill_loader, catalog_warnings = add_skill_catalog(
                 coding_prompt, task, core_tools=CORE_TOOLS, workspace=self.workspace,
                 earlier_tasks=earlier_tasks,

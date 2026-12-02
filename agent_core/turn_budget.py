@@ -4,7 +4,8 @@ from copy import deepcopy
 import json
 
 
-# Marks a trailing user message that Oceanus wrote, not the user
+# Oceanus puts this in front of a reminder it sends as a user message, so the model
+# knows the reminder didn't come from the user
 RUNTIME_NOTE_PREFIX = "Oceanus runtime note, not written by the user: "
 
 PROGRESS_REMINDER = (
@@ -58,31 +59,31 @@ def build_turn_budget_request(
 
 
 def _tool_envelope(message: dict) -> dict | None:
-    """Return the parsed {"tool", "status", ...} result the loop wrote, or None"""
+    """ Read a tool result as JSON, or return None if it isn't one """
     if message.get('role') != 'tool' or not isinstance(message.get('content'), str):
         return None
     try:
         envelope = json.loads(message['content'])
     except json.JSONDecodeError:
         return None
-    # The loop always writes "tool" then "status" first; plain run_shell text never parses like this
+    # Most tool results are JSON that starts with "tool" and "status".
+    # run_shell returns plain text instead, so it never matches this check.
     if not isinstance(envelope, dict) or list(envelope)[:2] != ['tool', 'status']:
         return None
     return envelope
 
 
 def add_runtime_note(messages: list[dict], note: str) -> list[dict]:
-    """Return a request copy with temporary guidance near its end.
-
-    Ollama reuses its prompt cache only up to the first changed token, and
-    the system message comes before the whole conversation. So the note goes
-    into the newest tool result's status envelope, as a runtime_note field.
-    If the newest tool batch has no envelope, for example only plain
-    run_shell output, the note becomes a trailing user message instead.
-    """
+    """ Add a temporary reminder near the end of a copy of the request """
+    # Ollama remembers the start of the previous request and only reprocesses what changed.
+    # A reminder near the end keeps that saved start valid. One in the system message
+    # would force Ollama to reprocess the whole conversation.
+    # The reminder goes into the newest JSON tool result, as a "runtime_note" field.
+    # If the newest results are all plain text, such as run_shell output, it becomes
+    # a short user message at the end instead.
     request = deepcopy(messages)
 
-    # The newest tool batch is the run of tool messages at the end of the request
+    # Look only at the tool results at the end of the request, which belong to the model's last turn
     index = len(request) - 1
     while index >= 0 and request[index].get('role') == 'tool':
         envelope = _tool_envelope(request[index])
@@ -97,7 +98,7 @@ def add_runtime_note(messages: list[dict], note: str) -> list[dict]:
 
 
 def remove_runtime_notes(messages: list[dict]) -> None:
-    """Take temporary notes out of a request copy before it is saved"""
+    """ Remove temporary reminders before a request copy is saved """
     while messages:
         last = messages[-1]
         is_note = last.get('role') == 'user' and str(last.get('content') or '').startswith(RUNTIME_NOTE_PREFIX)

@@ -54,10 +54,10 @@ def _preview_output(output: dict, *, capture_incomplete: bool = False) -> str:
 
 def run_shell(command: str, *, on_approval: Callable[[str, str], bool] | None = None,
               full_access: bool = False, workspace_root: Path | None = None) -> str:
-    """ Run a command in the workspace after its approval callback accepts it """
+    """ Run a command in the workspace once it is approved """
     if type(full_access) is not bool:
         raise ValueError("full_access must be a boolean")
-    # Direct callers without a workspace keep the old current-directory behavior
+    # Without a workspace folder, the command runs in the current folder, as it did before
     if workspace_root is None:
         working_directory = str(Path.cwd())
     else:

@@ -1,4 +1,3 @@
-from litellm import completion, supports_vision
 import os
 import json
 import re
@@ -7,9 +6,29 @@ from pathlib import Path
 from http.client import HTTPException
 import math
 
+from agent_core import ollama_chat, openai_chat
 from agent_core.tools.registry import get_tool_schemas
 from agent_core.image_attachments import build_user_content, MAX_IMAGES_PER_MESSAGE
 from agent_core.model_discovery import ollama_supports_images
+
+
+def completion(*, model: str, messages: list[dict], tools: list[dict] | None = None, **options):
+    """ Send one chat request to the right model server """
+    # The start of the model name picks the server, for example ollama_chat/qwen or openai/gpt-4.1.
+    # Tests replace this function to fake model replies.
+    if model.startswith(("ollama_chat/", "ollama/")):
+        return ollama_chat.complete(model, messages, tools, **options)
+    if model.startswith("openai/"):
+        return openai_chat.complete(model, messages, tools, **options)
+    raise ModelResponseError(
+        f"Unsupported model {model!r}. Use ollama_chat/<name> for a local model "
+        "or openai/<name> for an OpenAI model. No request was sent."
+    )
+
+
+def supports_vision(*, model: str) -> bool:
+    """ Tell whether an OpenAI model can read pasted images """
+    return openai_chat.supports_images(model)
 
 
 DEFAULT_MODEL = "openai/gpt-4.1"

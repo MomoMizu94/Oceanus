@@ -15,6 +15,7 @@ import uuid
 from PIL import Image, PngImagePlugin
 
 from agent_core.image_attachments import MAX_IMAGE_BYTES, validate_image_bytes
+from agent_core.ollama_chat import ollama_base_url
 from agent_core.local_image_config import (
     build_image_workflow, get_image_profile, local_endpoint, resolve_image_config, SIZES,
 )
@@ -96,8 +97,7 @@ def unload_active_ollama(model, deadline, should_cancel):
     if not model.startswith(('ollama_chat/', 'ollama/')):
         return False
     tag = model.split('/', 1)[1]
-    endpoint = (os.environ.get('OLLAMA_API_BASE') or 'http://127.0.0.1:11434').rstrip('/')
-    endpoint = endpoint.removesuffix('/api/chat')
+    endpoint = ollama_base_url()
     client = LocalImageClient(endpoint, deadline, should_cancel)
     response = client.json('POST', '/api/generate', {'model': tag, 'keep_alive': 0, 'stream': False})
     if response.get('done') is not True:

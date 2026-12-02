@@ -1688,11 +1688,13 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "linkify-it-py" },
     { name = "litellm" },
     { name = "markdown-it-py" },
     { name = "matplotlib" },
     { name = "mdit-py-plugins" },
+    { name = "openai" },
     { name = "pillow" },
     { name = "pydantic" },
     { name = "pyyaml" },
@@ -1710,11 +1712,13 @@ browser = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "linkify-it-py" },
     { name = "litellm" },
     { name = "markdown-it-py" },
     { name = "matplotlib", specifier = ">=3.10,<4" },
     { name = "mdit-py-plugins" },
+    { name = "openai", specifier = ">=2.54.0" },
     { name = "pillow" },
     { name = "playwright", marker = "extra == 'browser'", specifier = "==1.65.0" },
     { name = "pydantic" },

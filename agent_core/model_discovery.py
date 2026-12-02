@@ -1,15 +1,17 @@
 """ Read installed ollama models from Ollama service """
 import json
 from urllib.request import urlopen, Request
-import os
 import re
+
+from agent_core.ollama_chat import ollama_base_url
 
 
 MAX_MODEL_INFO_BYTES = 1024 * 1024
 
 def list_ollama_models() -> list[str]:
     """ Read installed model tags """
-    with urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as response:
+    # Listing models and running them use the same server, set by OLLAMA_API_BASE
+    with urlopen(f"{ollama_base_url()}/api/tags", timeout=3) as response:
         payload = json.load(response)
 
     if not isinstance(payload, dict) or not isinstance(payload.get("models"), list):
@@ -33,10 +35,7 @@ def get_ollama_model_info(model_name: str) -> dict:
     if not isinstance(model_name, str) or not model_name.strip():
         raise ValueError("An Ollama model name is required!")
 
-    api_base = os.environ.get("OLLAMA_API_BASE") or "http://localhost:11434"
-    api_base = api_base.strip("/")
-    if api_base.endswith("/api/chat"):
-        api_base = api_base.removesuffix("/api/chat")
+    api_base = ollama_base_url()
 
     payload = {"model": model_name, "verbose": False}
     body = json.dumps(payload).encode("utf-8")

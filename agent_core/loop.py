@@ -62,12 +62,12 @@ def run_agent(
         workspace: Path | None = None,
         skill_loader: SkillLoader | None = None,
         ) -> str | None:
-    """Run a task. Return None for a requested handoff after a complete tool batch.
-
-    Tools work in workspace, or in the current directory when it is None.
-    With a skill_loader, requests carry the core tools, load_skill and the
-    tools of loaded skills. Without one, they carry every permitted tool.
-    """
+    """ Run one task and return the model's final answer """
+    # It returns None instead when queued user messages should take over.
+    # That only happens after every tool in the current batch has finished.
+    # Tools work in the workspace folder, or in the current folder when workspace is None.
+    # With a skill_loader, the model starts with the core tools and load_skill.
+    # Without one, the model gets every allowed tool from the start.
 
     permission_mode = PermissionMode(permission_mode)
 
@@ -143,7 +143,7 @@ def run_agent(
     if unknown_tools:
         raise ValueError(f"Unknown allowed tools: {', '.join(sorted(unknown_tools))}")
 
-    # Without a skill loader there is nothing to load, so load_skill isn't offered
+    # Without a skill loader, skills aren't in use, so the model doesn't get load_skill
     if skill_loader is None:
         offered_tools = set()
         for name in permitted_tools:
@@ -152,10 +152,10 @@ def run_agent(
         permitted_tools = frozenset(offered_tools)
 
     def current_tools() -> frozenset[str]:
-        """ Tools the model may use right now """
+        """ Return the tools the model may use right now """
         if skill_loader is None:
             return permitted_tools
-        # The allowlist still applies to tools a skill switches on
+        # A skill can't add a tool that the allowed tool list leaves out
         return permitted_tools & frozenset(skill_loader.active_tools())
     
     user_message = {"role": "user", "content": task}
@@ -168,7 +168,7 @@ def run_agent(
             # Keep submitted attachments separate from the editable draft
             user_message["attachments"] = deepcopy(attachments)
 
-    # Tools receive the workspace explicitly, so they don't depend on the current directory
+    # Tools get the workspace folder passed to them, so they don't rely on the current folder
     if workspace is None:
         workspace_root = Path.cwd().resolve()
     else:
@@ -240,7 +240,7 @@ def run_agent(
         current_prompts.append(message["content"])
     reddit_scope = RedditLookupScope(current_prompts)
 
-    # The registry picks which of these values each tool receives
+    # Each tool gets only the values from this list that it asks for in the tool list (registry.py)
     tool_context = ToolContext(
         workspace_root=workspace_root,
         active_model=model,
@@ -263,7 +263,7 @@ def run_agent(
     )
 
     if skill_loader is not None:
-        # Skills loaded earlier in this conversation keep their tools in later tasks
+        # A skill loaded earlier in this conversation stays loaded in later tasks
         for skill_name in previously_loaded_skills(active_messages):
             if skill_name in skill_loader.skills:
                 skill_loader.activate(skill_name)
@@ -295,7 +295,7 @@ def run_agent(
                 context, turn, max_turns, progress_due=progress_due,
                 first_edit_done=first_edit_turn == turn - 1,
             )
-            # Loading a skill in the previous turn adds its tools from this request on
+            # If the model loaded a skill in its last turn, the skill's tools appear from now on
             request_tools = current_tools()
             request_schemas = get_tool_schemas(request_tools)
             final_recovery_turn = recovering_qwen and turn == max_turns
@@ -324,7 +324,7 @@ def run_agent(
                     retained_messages.pop(0)
                 if final_recovery_turn:
                     retained_messages.pop()
-                # Turn-budget notes sit near the end of the request, not in the system message
+                # Temporary reminders are near the end of the request, so remove them before saving
                 remove_runtime_notes(retained_messages)
                 active_messages[:] = retained_messages
             # Compaction's own checkpoint
@@ -415,7 +415,8 @@ def run_agent(
                 report_progress(f"Progress: {summary}. Next request: {display_name}.")
                 recent_outcomes.clear()
             arguments = None
-            # File and web content can contain error words, so keep the operation's status separate
+            # Files and web pages can contain words like "error".
+            # A separate status field shows whether the tool itself worked.
             uses_structured_result = has_structured_result(tool_name)
             file_result = None
 
@@ -437,7 +438,7 @@ def run_agent(
                     if tool_name not in permitted_tools:
                         raise PermissionError(f"Tool is not allowed for this run: {tool_name}")
                     if tool_name not in current_tools():
-                        # Only possible with skills: tell the model which skill provides the tool
+                        # The tool exists but isn't loaded yet. Tell the model which skill turns it on.
                         skill_name = skill_loader.skill_for_tool(tool_name)
                         if skill_name is None:
                             raise PermissionError(f"Tool {tool_name} isn't available in this conversation")
@@ -448,9 +449,9 @@ def run_agent(
                     report_progress(f"Running tool: {tool_name}")
                     arguments = json.loads(tool_call.function.arguments)
                     tool_function = get_tool_function(tool_name)
-                    # Reject arguments that don't match the schema the model was given
+                    # Stop arguments that don't match the tool's description
                     checked_arguments = check_tool_arguments(tool_name, arguments)
-                    # Add the approvals, workspace and other runtime values this tool declares
+                    # Add the workspace, approval functions and other values this tool needs
                     call_arguments = build_tool_arguments(checked_arguments, get_tool_runtime(tool_name), tool_context)
                     result = tool_function(**call_arguments)
 

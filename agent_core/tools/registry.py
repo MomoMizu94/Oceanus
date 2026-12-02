@@ -35,8 +35,10 @@ from agent_core.tools.arguments import (
 from agent_core.tools.schema import build_tool_schema, validate_tool_arguments
 
 
-# "runtime" maps each tool keyword to the ToolContext field the loop passes in it.
+# Each tool lists the extra values it needs under "runtime", such as the workspace
+# folder or an approval function. The loop fills them in before it calls the tool.
 # The model never sees or sets these values.
+# The three groups below are shared by tools that need the same values.
 FILE_ACCESS = {
     "workspace_root": "workspace_root",
     "on_file_approval": "file_approval",
@@ -45,14 +47,14 @@ FILE_ACCESS = {
 CANCELLABLE_FILE_ACCESS = {**FILE_ACCESS, "should_cancel": "should_cancel"}
 FILE_EXPORT = {**CANCELLABLE_FILE_ACCESS, "require_write_approval": "require_write_approval"}
 
-# Tools every request carries when skills are in use; skills add the others
+# The model always has these tools. Loading a skill adds more.
 CORE_TOOLS = frozenset({
     "read_file", "read_file_lines", "write_file", "edit_file",
     "list_directory", "search_files", "find_files", "run_shell",
 })
 
-# "structured_result" tools get the {"tool", "status", "content"} envelope, so
-# error words inside file or page text can't be mistaken for a failed operation
+# "structured_result" means the result is JSON with separate "status" and "content" fields.
+# Then words like "error" inside a file can't be mistaken for a failed tool.
 TOOL_REGISTRY = {
     "generate_image": {
         "handler": generate_image,
@@ -396,7 +398,7 @@ TOOL_REGISTRY = {
 
 
 def _add_schemas() -> None:
-    """Build each tool's model-facing schema once, from its description and arguments model"""
+    """ Build the description the model reads for every tool """
     for tool_name, tool in TOOL_REGISTRY.items():
         tool["schema"] = build_tool_schema(tool_name, tool["description"], tool["arguments"])
 
@@ -426,18 +428,19 @@ def get_tool_function(name: str) -> Callable[..., str]:
 
 
 def check_tool_arguments(name: str, arguments: object) -> dict:
-    """ Check the model's arguments for a registered tool, raising TypeError with each problem """
+    """ Check the arguments the model sent for one tool """
     arguments_model: type[ToolArguments] = TOOL_REGISTRY[name]["arguments"]
     return validate_tool_arguments(name, arguments_model, arguments)
 
 
 def get_tool_runtime(name: str) -> dict[str, str]:
-    """ Return {tool keyword: ToolContext field} for a registered tool """
+    """ Return the extra values a tool needs from Oceanus """
     return TOOL_REGISTRY[name]["runtime"]
 
 
 def has_structured_result(name: str) -> bool:
-    """ Unknown tools get plain text results, like run_shell """
+    """ Tell whether a tool's result has a separate status field """
+    # Unknown tools return plain text, like run_shell does
     tool = TOOL_REGISTRY.get(name)
     if tool is None:
         return False

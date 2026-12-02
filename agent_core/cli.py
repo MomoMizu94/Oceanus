@@ -160,8 +160,8 @@ def main() -> None:
         coding_prompt, skill_notices = prepare_skill_prompt(
             coding_prompt, arguments.task, available_tools=skill_tools, workspace=workspace,
         )
-        # List the skills the model can load itself; their tools are added when it loads one
-        # Tools named with --tools are the user's chosen set, available from the start
+        # Tell the model which skills it can load. A skill's tools appear once it is loaded.
+        # Tools the user names with --tools are available from the start, without loading a skill
         starting_tools = CORE_TOOLS if allowed_tools is None else allowed_tools
         coding_prompt, skill_loader, catalog_warnings = add_skill_catalog(
             coding_prompt, arguments.task, core_tools=starting_tools, workspace=workspace,
