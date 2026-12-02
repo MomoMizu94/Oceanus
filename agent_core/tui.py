@@ -40,6 +40,7 @@ from agent_core.tools.registry import CORE_TOOLS, TOOL_REGISTRY
 from agent_core.web_approval_screen import WebApprovalScreen
 from agent_core.fetch_approval_screen import FetchApprovalScreen
 from agent_core.conversation_message import ConversationMessage
+from agent_core.streamed_reply import PieceBuffer, StreamedReply
 from agent_core.image_preview import ImagePreview
 from agent_core.greeting import GreetingPortrait
 from agent_core.wal_theme import load_wal_theme
@@ -172,6 +173,10 @@ class OceanusApp(App, inherit_bindings=False):
         self.cancel_event = Event()
         self.pending_messages: list[dict] = []
         self.request_previews: dict[Path, ImagePreview] = {}
+        # Pieces of the reply the model is writing now, and the widget that shows them
+        self.stream_pieces = PieceBuffer()
+        self.streamed_reply: StreamedReply | None = None
+        self.expand_thinking = False
         # The UI owns the queue. The worker only checks this flag between tool batches
         self.followup_event = Event()
         self.conversation_history: list[dict] = []
@@ -224,6 +229,8 @@ class OceanusApp(App, inherit_bindings=False):
         for control in self.query("#model-controls Select"):
             self.watch(control, "expanded", partial(self.selector_toggled, control), init=False)
         self.set_interval(1.0, self.reload_wal_theme)
+        # About ten screen updates a second keep up with the model without slowing the screen
+        self.set_interval(0.1, self.show_stream_pieces)
         self.sub_title = "Loading Ollama models..."
         selector = self.query_one("#model-select", Select)
         task_input = self.query_one("#task-input", PromptEditor).focus()
@@ -284,17 +291,21 @@ class OceanusApp(App, inherit_bindings=False):
         heading: str | None = None,
         attachments=None,
     ) -> None:
-        conversation = self.query_one("#conversation", VerticalScroll)
-        if conversation.has_class("opening"):
-            conversation.remove_class("opening")
-            conversation.remove_children(GreetingPortrait)
-        follow_output = conversation.is_vertical_scroll_end
         if kind == "user":
             self.request_previews.clear()
         entry = ConversationMessage(
             kind, message, heading=heading, attachments=attachments, workspace=self.workspace,
             request_previews=self.request_previews,
         )
+        self.mount_entry(entry)
+
+    def mount_entry(self, entry) -> None:
+        """ Add one entry to the end of the conversation """
+        conversation = self.query_one("#conversation", VerticalScroll)
+        if conversation.has_class("opening"):
+            conversation.remove_class("opening")
+            conversation.remove_children(GreetingPortrait)
+        follow_output = conversation.is_vertical_scroll_end
         conversation.mount(entry)
 
         # Follow later layout changes while at the bottom
@@ -592,6 +603,36 @@ class OceanusApp(App, inherit_bindings=False):
         else:
             self.call_from_thread(self.write_message, message, kind="status")
 
+    def report_model_stream(self, event: str, text: str) -> None:
+        """ Follow the reply the model is writing, from the task's thread """
+        # Pieces only go into the buffer. Waiting for the screen after every piece would slow the task.
+        if event in ("thinking", "content"):
+            self.stream_pieces.add(event, text)
+        elif event == "start":
+            self.call_from_thread(self.start_streamed_reply)
+        elif event == "end":
+            self.call_from_thread(self.end_streamed_reply, text == "kept")
+
+    def start_streamed_reply(self) -> None:
+        """ Add an empty reply that fills in as the model writes """
+        # Pieces left from an earlier reply belong to that reply
+        self.stream_pieces.take()
+        self.streamed_reply = StreamedReply(expand_thinking=self.expand_thinking)
+        self.mount_entry(self.streamed_reply)
+
+    def show_stream_pieces(self) -> None:
+        """ Move waiting pieces onto the screen """
+        pieces = self.stream_pieces.take()
+        if pieces and self.streamed_reply is not None:
+            self.streamed_reply.add_pieces(pieces)
+
+    def end_streamed_reply(self, kept: bool) -> None:
+        """ Show the last pieces, then keep only the thinking block """
+        self.show_stream_pieces()
+        if self.streamed_reply is not None:
+            self.streamed_reply.finish(kept)
+            self.streamed_reply = None
+
     def show_activity(self, message: str) -> None:
         self.query_one("#activity", Static).update(message)
 
@@ -813,6 +854,7 @@ class OceanusApp(App, inherit_bindings=False):
                 workspace=self.workspace,
                 skill_loader=skill_loader,
                 image_profile=image_profile,
+                on_model_stream=self.report_model_stream,
             )
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
@@ -847,6 +889,9 @@ class OceanusApp(App, inherit_bindings=False):
             self.session_state_saved = False
         if self.checkpoint_failed.is_set():
             failed = True
+        # The loop always ends a reply, but an unexpected error must not leave one looking live
+        if self.streamed_reply is not None:
+            self.end_streamed_reply(False)
         if failed or history is None:
             kind = "error"
         else:
@@ -1054,6 +1099,7 @@ class OceanusApp(App, inherit_bindings=False):
         self.query_one("#activity", Static).update("")
         conversation = self.query_one("#conversation", VerticalScroll)
         conversation.remove_children(ConversationMessage)
+        conversation.remove_children(StreamedReply)
         self.request_previews.clear()
 
         # Display saved content without changing the model's history
@@ -1074,13 +1120,23 @@ class OceanusApp(App, inherit_bindings=False):
                     name = tool_names.get(message.get("tool_call_id"))
                     self.write_message(content, kind=role, heading=name)
                 elif role == "assistant":
+                    self.write_saved_thinking(message)
                     self.write_message(content, kind=role)
+            elif role == "assistant":
+                # A reply with only tool calls has no text, but it may have thinking
+                self.write_saved_thinking(message)
 
         self.write_message(f"Session opened: {path}")
         if has_interrupted_tools(history) or has_interrupted_tools(active_messages):
             self.write_message(RECOVERY_NOTICE, kind="notice")
         conversation.scroll_end(animate=False)
         self.query_one("#task-input", PromptEditor).focus()
+
+    def write_saved_thinking(self, message: dict) -> None:
+        """ Show a saved reply's thinking as a folded block """
+        thinking = message.get("reasoning_content")
+        if isinstance(thinking, str) and thinking.strip():
+            self.mount_entry(StreamedReply(expand_thinking=self.expand_thinking, saved_thinking=thinking))
 
     def action_interrupt_conversation(self) -> None:
         if len(self.screen_stack) == 1:
