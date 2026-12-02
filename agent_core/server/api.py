@@ -2,8 +2,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
-from litellm import APIConnectionError, Timeout
 
+from agent_core.chat_reply import ModelConnectionError, ModelTimeoutError
 from agent_core.model_client import call_completion, RequestBudgetExceededError, ModelContextLimitError
 
 
@@ -81,17 +81,18 @@ def chat_completions(request: ChatRequest):
                 }
             }
         )
-    except Timeout:
+    # A timeout is also a connection error, so it has to be caught first
+    except ModelTimeoutError:
         return model_error(
             504,
             "The model provider did not respond in time.",
             "model_timeout"
         )
-    except APIConnectionError:
+    except ModelConnectionError:
         return model_error(
             502,
             "Could not connect to the model provider.",
             "model_connection_error"
-        ) 
+        )
 
     return response.model_dump(exclude_none=True)

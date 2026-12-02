@@ -44,7 +44,7 @@ def main() -> None:
     parser.add_argument(
         "--model",
         default=DEFAULT_MODEL,
-        help=f"LiteLLM model identifier (default: {DEFAULT_MODEL})."
+        help=f"Model name, such as ollama_chat/<name> or openai/<name> (default: {DEFAULT_MODEL})."
     )
     parser.add_argument(
         "--save",

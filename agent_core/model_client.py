@@ -305,7 +305,7 @@ def call_completion(
     native_output_tokens = None
 
     def capture_ollama_status(details):
-        """ Called by LiteLLM before and after its HTTP request """
+        """ Called by the Ollama client before and after its HTTP request """
         nonlocal native_reason, native_prompt_tokens, native_output_tokens
         event = details.get("log_event_type")
         if event == "pre_api_call":
@@ -342,7 +342,7 @@ def call_completion(
         extra_options["num_ctx"] = context_tokens
     thinking = default_reasoning(model) if reasoning is None else reasoning
     if thinking is not None:
-        # Use Ollama's native field so LiteLLM preserves the named thinking level
+        # Ollama's think field takes True, False or a level such as "high"
         extra_options["think"] = thinking
 
     # Omit the option when the caller wants the provider's normal timeout
@@ -350,7 +350,8 @@ def call_completion(
         extra_options["timeout"] = timeout_seconds
 
     if not allow_retries:
-        # Disable SDK retries and LiteLLM's outer retry policy
+        # max_retries=0 turns off the openai package's retries. Ollama requests are never retried.
+        # The clients ignore num_retries and retry_policy, which were LiteLLM settings.
         extra_options["max_retries"] = 0
         extra_options["num_retries"] = 0
         extra_options["retry_policy"] = {"DefaultRetries": 0}
