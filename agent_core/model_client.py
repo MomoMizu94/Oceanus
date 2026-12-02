@@ -300,44 +300,8 @@ def call_completion(
             break
     
     is_ollama = model.startswith("ollama_chat/")
-    native_reason = None
-    native_prompt_tokens = None
-    native_output_tokens = None
 
-    def capture_ollama_status(details):
-        """ Called by the Ollama client before and after its HTTP request """
-        nonlocal native_reason, native_prompt_tokens, native_output_tokens
-        event = details.get("log_event_type")
-        if event == "pre_api_call":
-            native_reason = None
-            native_prompt_tokens = None
-            native_output_tokens = None
-            return
-        if event != "post_api_call":
-            return
-
-        native_reason = None
-        native_prompt_tokens = None
-        native_output_tokens = None
-        raw = details.get("original_response")
-        if isinstance(raw, str):
-            try:
-                raw = json.loads(raw)
-            except json.JSONDecodeError:
-                return
-
-        if isinstance(raw, dict) and raw.get("done") is True:
-            reason = raw.get("done_reason")
-            if reason in ("stop", "length"):
-                native_reason = reason
-            prompt_tokens = raw.get("prompt_eval_count")
-            output_tokens = raw.get("eval_count")
-            if type(prompt_tokens) is int and prompt_tokens >= 0:
-                native_prompt_tokens = prompt_tokens
-            if type(output_tokens) is int and output_tokens >= 0:
-                native_output_tokens = output_tokens
-
-    extra_options = {"logger_fn": capture_ollama_status} if is_ollama else {}
+    extra_options = {}
     if context_tokens is not None:
         extra_options["num_ctx"] = context_tokens
     thinking = default_reasoning(model) if reasoning is None else reasoning
@@ -351,10 +315,7 @@ def call_completion(
 
     if not allow_retries:
         # max_retries=0 turns off the openai package's retries. Ollama requests are never retried.
-        # The clients ignore num_retries and retry_policy, which were LiteLLM settings.
         extra_options["max_retries"] = 0
-        extra_options["num_retries"] = 0
-        extra_options["retry_policy"] = {"DefaultRetries": 0}
 
     response = completion(
         model=model,
@@ -366,12 +327,18 @@ def call_completion(
     )
 
     if is_ollama:
-        if native_reason is None:
+        # The Ollama client reads the stop reason and token counts from Ollama's own answer.
+        # A reply that didn't come from the Ollama client has no status and is refused.
+        status = getattr(response, "ollama_status", None)
+        if status is None or status.stop_reason is None:
             raise ModelResponseError(
                 "Stopped: could not verify Ollama's completion status. "
                 "The response was discarded; no tools from it were executed."
             )
-        if native_reason == "length":
+        native_prompt_tokens = status.prompt_tokens
+        native_output_tokens = status.output_tokens
+        if status.stop_reason == "length":
+            # A reply cut off in the middle of a tool call still counts as cut off
             response.choices[0].finish_reason = "length"
             # Ollama also reports "length" when the context fills before output does
             if (context_tokens is not None and native_prompt_tokens is not None

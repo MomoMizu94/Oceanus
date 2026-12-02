@@ -9,8 +9,8 @@ import os
 import httpx
 
 from agent_core.chat_reply import (
-    ChatResponse, Choice, ModelConnectionError, ModelTimeoutError, ReplyMessage, ToolCall,
-    ToolFunction, Usage, new_tool_call_id,
+    ChatResponse, Choice, ModelConnectionError, ModelTimeoutError, OllamaStatus, ReplyMessage,
+    ToolCall, ToolFunction, Usage, new_tool_call_id,
 )
 
 
@@ -148,9 +148,33 @@ def post_chat(base_url: str, payload: dict, timeout_seconds: float) -> str:
     return response.text
 
 
+def read_status(data: dict) -> OllamaStatus:
+    """ Read how Ollama says the request ended """
+    # A finished answer has "done": true. Anything else leaves the stop reason empty,
+    # and Oceanus then refuses to use the reply.
+    stop_reason = None
+    if data.get("done") is True and data.get("done_reason") in ("stop", "length"):
+        stop_reason = data["done_reason"]
+
+    # Counts that are missing, negative or not whole numbers are left empty
+    prompt_tokens = data.get("prompt_eval_count")
+    if type(prompt_tokens) is not int or prompt_tokens < 0:
+        prompt_tokens = None
+    output_tokens = data.get("eval_count")
+    if type(output_tokens) is not int or output_tokens < 0:
+        output_tokens = None
+    return OllamaStatus(stop_reason=stop_reason, prompt_tokens=prompt_tokens, output_tokens=output_tokens)
+
+
 def parse_reply(raw_text: str, model: str) -> ChatResponse:
     """ Turn Ollama's answer into a reply object """
-    data = json.loads(raw_text)
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as error:
+        # The error names only the position, so the answer's text doesn't end up in messages
+        raise ModelConnectionError(f"Ollama's answer wasn't valid JSON: {error}") from None
+    if not isinstance(data, dict):
+        raise ModelConnectionError("Ollama's answer wasn't a JSON object")
     message = data.get("message") or {}
 
     tool_calls = []
@@ -176,26 +200,26 @@ def parse_reply(raw_text: str, model: str) -> ChatResponse:
     else:
         finish_reason = "stop"
 
-    prompt_tokens = data.get("prompt_eval_count") or 0
-    output_tokens = data.get("eval_count") or 0
+    status = read_status(data)
+    # Usage needs numbers, so a missing or bad count is shown as 0
+    prompt_tokens = status.prompt_tokens or 0
+    output_tokens = status.output_tokens or 0
     usage = Usage(prompt_tokens=prompt_tokens, completion_tokens=output_tokens,
                   total_tokens=prompt_tokens + output_tokens)
     return ChatResponse(model="ollama_chat/" + model_name(model),
-                        choices=[Choice(message=reply, finish_reason=finish_reason)], usage=usage)
+                        choices=[Choice(message=reply, finish_reason=finish_reason)], usage=usage,
+                        ollama_status=status)
 
 
 def complete(
     model: str, messages: list[dict], tools: list[dict] | None = None, *,
-    max_completion_tokens: int, stream: bool = False, logger_fn=None, num_ctx: int | None = None,
-    think=None, timeout: float | None = None, keep_alive=None,
-    max_retries: int | None = None, num_retries: int | None = None, retry_policy: dict | None = None,
+    max_completion_tokens: int, stream: bool = False, num_ctx: int | None = None,
+    think=None, timeout: float | None = None, keep_alive=None, max_retries: int | None = None,
     **sampling,
 ) -> ChatResponse:
     """ Send one chat request to Ollama and return the reply """
-    # The parameters match the ones LiteLLM accepted, so the code that calls this didn't change.
-    # The retry settings are ignored, because Oceanus never retried local requests.
-    # logger_fn gets Ollama's raw answer. call_completion() reads the stop reason
-    # and token counts from it.
+    # max_retries is accepted so both clients take the same options.
+    # It's ignored, because Oceanus never retries local requests.
     if stream:
         raise ValueError("Streaming isn't supported yet")
     unknown = sorted(set(sampling) - set(SAMPLING_OPTIONS))
@@ -206,9 +230,5 @@ def complete(
         model, messages, tools=tools, num_predict=max_completion_tokens, num_ctx=num_ctx,
         think=think, keep_alive=keep_alive, sampling=sampling,
     )
-    if logger_fn is not None:
-        logger_fn({"log_event_type": "pre_api_call"})
     raw_text = post_chat(ollama_base_url(), payload, timeout or DEFAULT_TIMEOUT_SECONDS)
-    if logger_fn is not None:
-        logger_fn({"log_event_type": "post_api_call", "original_response": raw_text})
     return parse_reply(raw_text, model)

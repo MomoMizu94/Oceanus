@@ -97,12 +97,10 @@ def parse_reply(data: dict) -> ChatResponse:
 def complete(
     model: str, messages: list[dict], tools: list[dict] | None = None, *,
     max_completion_tokens: int, stream: bool = False, timeout: float | None = None,
-    max_retries: int | None = None, num_retries: int | None = None, retry_policy: dict | None = None,
-    **sampling,
+    max_retries: int | None = None, **sampling,
 ) -> ChatResponse:
     """ Send one chat request to OpenAI and return the reply """
-    # The parameters match the ones LiteLLM accepted, so the code that calls this didn't change.
-    # max_retries=0 turns retries off. num_retries and retry_policy were LiteLLM settings and are ignored.
+    # max_retries=0 turns retries off. Without it, a failed request is tried twice more.
     if stream:
         raise ValueError("Streaming isn't supported yet")
     unknown = sorted(set(sampling) - set(SAMPLING_OPTIONS))

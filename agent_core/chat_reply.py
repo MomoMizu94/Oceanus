@@ -77,11 +77,23 @@ class Usage:
 
 
 @dataclass
+class OllamaStatus:
+    """ How Ollama says a request ended """
+    # "stop" or "length". None means Ollama's answer didn't say, so the reply isn't trusted.
+    stop_reason: str | None
+    # Ollama's own token counts. None means the answer had no usable count.
+    prompt_tokens: int | None
+    output_tokens: int | None
+
+
+@dataclass
 class ChatResponse:
     """ The full response to one model request """
     model: str
     choices: list[Choice]
     usage: Usage | None = None
+    # Only replies from Ollama have this. It isn't part of the HTTP API's answer.
+    ollama_status: OllamaStatus | None = None
     id: str = field(default_factory=lambda: f"chatcmpl-{uuid.uuid4().hex}")
     created: int = field(default_factory=lambda: int(time.time()))
 
