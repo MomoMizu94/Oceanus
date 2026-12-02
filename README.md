@@ -51,6 +51,8 @@ Type `/` in the Oceanus prompt to see the full list. Use the arrow keys to pick 
 | `/reasoning` | Adjust how much the model thinks, if it supports that setting. |
 | `/permissions` | Choose when Oceanus asks before taking an action. |
 | `/skills` | Pick an installed skill to add to your prompt. |
+| `/image` | Generate a picture from your own words. The chat model never sees the request. |
+| `/imagemodel` | Choose which image profile to generate with. |
 | `/cancel` | Stop the current task and keep the conversation open. |
 | `/exit` | Quit Oceanus when no task is running. |
 
@@ -58,7 +60,33 @@ Type `/` in the Oceanus prompt to see the full list. Use the arrow keys to pick 
 
 For conventions Oceanus should follow on every task in a project, put an `AGENTS.md` in that project's root. For a workflow you want to invoke by name, put a `SKILL.md` under `~/.oceanus/skills/<name>/` with a name and description in its YAML frontmatter. Type `$` in the prompt to see your installed skills.
 
-Web search uses Tavily and reads `TAVILY_API_KEY` from the environment. Local image generation uses a separately configured ComfyUI instance. Both are optional for coding tasks.
+Web search uses Tavily and reads `TAVILY_API_KEY` from the environment. It's optional for coding tasks.
+
+## Local images
+
+Oceanus can generate pictures with a ComfyUI server that you run yourself on `127.0.0.1`. It never installs ComfyUI or downloads models. Describe your setup in `~/.oceanus/image-generation.json`:
+
+```json
+{
+  "comfy_url": "http://127.0.0.1:8189",
+  "profile": "z-image-base",
+  "prompt_model": "owner/model:tag",
+  "profiles": {
+    "anime": {
+      "graph": "sdxl",
+      "label": "Anime",
+      "checkpoint": "your-checkpoint.safetensors",
+      "prompt_style": "tags"
+    }
+  }
+}
+```
+
+The `z-image-base` profile is built in. It needs `z_image_bf16.safetensors`, `qwen_3_4b.safetensors` and `ae.safetensors` in ComfyUI's model folders. Add your own SDXL checkpoints under `profiles`. Your model names stay in that file and never end up in the repository. Type `/imagemodel` to switch profiles. The picker starts from `profile` each time Oceanus launches.
+
+`prompt_model` is optional. It names an Ollama model that writes the final image prompt from your own words. Without it, the chat model writes the prompt and `/image` is unavailable. With it, `/image <description>` sends your words straight to that model, so the chat model never sees them.
+
+Oceanus unloads the chat model before it generates a picture, then frees ComfyUI's GPU memory. Saved PNGs keep the prompt and model details in their metadata, so check them before you share a picture.
 
 ## Trying it out
 

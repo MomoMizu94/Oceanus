@@ -61,6 +61,7 @@ def run_agent(
         followups_waiting: Callable[[], bool] | None = None,
         workspace: Path | None = None,
         skill_loader: SkillLoader | None = None,
+        image_profile: str = "",
         ) -> str | None:
     """ Run one task and return the model's final answer """
     # It returns None instead when queued user messages should take over.
@@ -260,6 +261,9 @@ def run_agent(
         pdf_fetch_approval=request_pdf_fetch_approval,
         reddit_scope=reddit_scope,
         skill_loader=skill_loader,
+        image_profile=image_profile,
+        # current_prompts is newest first, so reverse it to keep the order the user wrote in
+        user_request="\n\n".join(reversed(current_prompts)),
     )
 
     if skill_loader is not None:

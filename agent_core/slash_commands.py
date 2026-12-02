@@ -21,6 +21,8 @@ COMMANDS = {
     "permissions": "Change tool permissions",
     "turns": "Set the turn limit",
     "skills": "Insert an installed skill",
+    "image": "Draw a picture without the chat model",
+    "imagemodel": "Choose the image model",
     "open": "Open a session from any workspace",
     "cancel": "Interrupt the active task",
     "exit": "Exit Oceanus",

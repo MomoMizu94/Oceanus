@@ -105,6 +105,7 @@ def to_ollama_message(message: dict) -> dict:
 def build_payload(
     model: str, messages: list[dict], *, tools: list[dict] | None, num_predict: int,
     num_ctx: int | None = None, think=None, keep_alive=None, sampling: dict | None = None,
+    answer_schema: dict | None = None,
 ) -> dict:
     """ Build the request body for Ollama's chat address """
     options = dict(sampling or {})
@@ -123,6 +124,9 @@ def build_payload(
         payload["keep_alive"] = keep_alive
     if think is not None:
         payload["think"] = think
+    if answer_schema is not None:
+        # A JSON schema. Ollama makes the model's answer follow it.
+        payload["format"] = answer_schema
     return payload
 
 
@@ -215,7 +219,7 @@ def complete(
     model: str, messages: list[dict], tools: list[dict] | None = None, *,
     max_completion_tokens: int, stream: bool = False, num_ctx: int | None = None,
     think=None, timeout: float | None = None, keep_alive=None, max_retries: int | None = None,
-    **sampling,
+    answer_schema: dict | None = None, **sampling,
 ) -> ChatResponse:
     """ Send one chat request to Ollama and return the reply """
     # max_retries is accepted so both clients take the same options.
@@ -228,7 +232,7 @@ def complete(
 
     payload = build_payload(
         model, messages, tools=tools, num_predict=max_completion_tokens, num_ctx=num_ctx,
-        think=think, keep_alive=keep_alive, sampling=sampling,
+        think=think, keep_alive=keep_alive, sampling=sampling, answer_schema=answer_schema,
     )
     raw_text = post_chat(ollama_base_url(), payload, timeout or DEFAULT_TIMEOUT_SECONDS)
     return parse_reply(raw_text, model)

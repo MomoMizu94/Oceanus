@@ -32,6 +32,10 @@ class ToolContext:
     reddit_scope: object
     # Keeps track of which skills are loaded. It is None when skills aren't in use.
     skill_loader: object = None
+    # The user's own messages for this task, word for word. The image prompt writer reads them.
+    user_request: str = ""
+    # The image profile picked in the terminal app's switcher. Empty uses the configuration file's profile.
+    image_profile: str = ""
 
 
 def build_tool_arguments(model_arguments: object, runtime: dict[str, str], context: ToolContext) -> dict:

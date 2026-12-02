@@ -13,7 +13,9 @@ import os
 import re
 from threading import Event
 from copy import deepcopy
+from datetime import datetime
 import asyncio
+import secrets
 from http.client import HTTPException
 
 from agent_core.loop import run_agent, DEFAULT_MAX_TURNS
@@ -45,7 +47,9 @@ from agent_core.prompt_editor import PromptEditor
 from agent_core.reasoning_selector import ReasoningSelector
 from agent_core.permission_selector import PermissionSelector
 from agent_core.turn_selector import TurnSelector
-from agent_core.permissions import PermissionMode, permission_instructions
+from agent_core.image_profile_selector import ImageProfileSelector
+from agent_core.permissions import PermissionMode, automatically_approve, permission_instructions
+from agent_core.tools.image_generation import generate_image_for_user
 
 
 class OceanusApp(App, inherit_bindings=False):
@@ -100,8 +104,9 @@ class OceanusApp(App, inherit_bindings=False):
     #reasoning-select { width: 2fr; }
     #permission-select { width: 2fr; color: $accent; }
     #turn-select { width: 14; }
+    #image-select { width: 19; }
     Screen.-narrow #model-controls {
-        layout: grid; height: 2; grid-size: 2 2; grid-columns: 1fr 1fr; grid-rows: 1 1;
+        layout: grid; height: 3; grid-size: 2 3; grid-columns: 1fr 1fr; grid-rows: 1 1 1;
     }
     Screen.-narrow #model-controls Select { width: 1fr; }
     #shortcuts { height: 1; margin: 0 2; color: $text-muted; }
@@ -208,6 +213,7 @@ class OceanusApp(App, inherit_bindings=False):
             yield ReasoningSelector(id="reasoning-select", compact=True)
             yield PermissionSelector(id="permission-select", compact=True)
             yield TurnSelector(id="turn-select", compact=True)
+            yield ImageProfileSelector(id="image-select", compact=True)
         yield Static("/ commands   $ skills   Shift+Enter newline", id="shortcuts", markup=False)
 
     async def on_mount(self) -> None:
@@ -370,11 +376,18 @@ class OceanusApp(App, inherit_bindings=False):
         if name not in self.command_descriptions():
             self.notify(f"Unknown command /{name}. Type / to see the commands.")
             return
+        if name == "image":
+            # /image needs words after it, so leave the command in the editor for the user to finish
+            editor.load_text("/image ")
+            editor.move_cursor(editor.document.end)
+            self.query_one(CommandMenu).display = False
+            editor.focus()
+            return
         editor.load_text("")
         self.query_one(CommandMenu).display = False
         editor.focus()
-        if name in ("model", "reasoning", "permissions", "turns"):
-            selector_id = {"permissions": "permission", "turns": "turn"}.get(name, name)
+        if name in ("model", "reasoning", "permissions", "turns", "imagemodel"):
+            selector_id = {"permissions": "permission", "turns": "turn", "imagemodel": "image"}.get(name, name)
             selector = self.query_one(f"#{selector_id}-select", Select)
             if selector.disabled:
                 reason = "Wait for the current task to finish." if self.busy else str(selector.tooltip)
@@ -410,6 +423,12 @@ class OceanusApp(App, inherit_bindings=False):
             return
         if task.lstrip().startswith("/"):
             token, *arguments = task.split(maxsplit=1)
+            if token == "/image" and event.attachments:
+                self.notify("/image takes only words, not images.", severity="warning")
+                return
+            if token == "/image" and arguments:
+                self.start_image_command(arguments[0])
+                return
             if (arguments or event.attachments) and token[1:] in self.command_descriptions():
                 self.notify(f"Enter {token} on its own. It takes no arguments or images.", severity="warning")
                 return
@@ -440,6 +459,82 @@ class OceanusApp(App, inherit_bindings=False):
             return
         self.start_messages([message])
 
+    def start_image_command(self, request: str) -> None:
+        """ Start /image, which skips the chat model """
+        # The chat model never sees the request.
+        # The prompt-writing model writes the prompt, and ComfyUI draws the picture.
+        if self.busy:
+            self.notify("Wait for the current task to finish before using /image.")
+            return
+        self.query_one("#task-input", PromptEditor).load_text("")
+        self.cancel_event.clear()
+        self.busy = True
+        self.query_one("#model-select", Select).disabled = True
+        self.query_one(ReasoningSelector).set_task_busy(True)
+        permission_selector = self.query_one(PermissionSelector)
+        permission_mode = permission_selector.mode
+        permission_selector.set_task_busy(True)
+        self.query_one(TurnSelector).set_task_busy(True)
+        image_selector = self.query_one(ImageProfileSelector)
+        image_profile = image_selector.image_profile
+        image_selector.set_task_busy(True)
+        self.sub_title = f"{self.model} | Drawing..."
+        # The request is shown here but isn't added to the conversation the chat model reads
+        self.write_user_message(f"/image {request}")
+        self.query_one(PromptEditor).placeholder = "Queue a follow-up"
+        self.query_one("#activity", Static).update("Drawing…")
+        self.run_image_command(request, self.model, permission_mode, image_profile)
+
+    def image_approval(self, permission_mode: PermissionMode, action: str, ask_user, *arguments) -> bool:
+        """ Decide a /image approval the same way chat tasks do """
+        if self.cancel_event.is_set():
+            return False
+        # Full Access approves on its own. Other modes ask the user.
+        if automatically_approve(permission_mode, action, self.workspace):
+            return True
+        decision = ask_user(*arguments)
+        return decision is True and not self.cancel_event.is_set()
+
+    @work(thread=True)
+    def run_image_command(
+        self, request: str, model: str, permission_mode: PermissionMode, image_profile: str,
+    ) -> None:
+        """ Make the /image picture in a background thread """
+        # The time in the file name gives each picture a new file
+        file_name = datetime.now().strftime("image-%Y%m%d-%H%M%S.png")
+        seed = secrets.randbelow(2**32)
+
+        def file_approval(operation: str, path: str) -> bool:
+            return self.image_approval(permission_mode, "file", self.request_file_approval, operation, path)
+
+        def sensitive_approval(operation: str, path: str, reason: str) -> bool:
+            return self.image_approval(
+                permission_mode, "sensitive", self.request_sensitive_approval, operation, path, reason,
+            )
+
+        try:
+            result = generate_image_for_user(
+                request, file_name, "square", seed, workspace_root=self.workspace, active_model=model,
+                on_file_approval=file_approval, on_sensitive_approval=sensitive_approval,
+                should_cancel=self.cancel_event.is_set, on_progress=self.report_progress,
+                require_write_approval=permission_mode == PermissionMode.READ_ONLY,
+                image_profile=image_profile,
+            )
+        except Exception as error:
+            self.call_from_thread(self.finish_image_command, None, f"{type(error).__name__}: {error}")
+        else:
+            self.call_from_thread(self.finish_image_command, result, None)
+
+    def finish_image_command(self, result: str | None, error: str | None) -> None:
+        """ Show the /image result and unlock the editor """
+        if error is not None:
+            self.write_message(error, kind="error")
+        else:
+            # A tool message with a path shows the picture's preview
+            self.write_message(result, kind="tool", heading="generate_image")
+        # No conversation changed, so finish_task only unlocks the editor and sends queued messages
+        self.finish_task(None, None, failed=error is not None)
+
     def refresh_pending_prompts(self) -> None:
         panel = self.query_one("#pending-prompts", VerticalScroll)
         panel.display = bool(self.pending_messages)
@@ -464,6 +559,9 @@ class OceanusApp(App, inherit_bindings=False):
         turn_selector = self.query_one(TurnSelector)
         max_turns = turn_selector.max_turns
         turn_selector.set_task_busy(True)
+        image_selector = self.query_one(ImageProfileSelector)
+        image_profile = image_selector.image_profile
+        image_selector.set_task_busy(True)
         self.sub_title = f"{self.model} | Working..."
         for message in messages:
             self.write_user_message(message["content"], message.get("attachments"))
@@ -478,6 +576,7 @@ class OceanusApp(App, inherit_bindings=False):
             permission_mode=permission_mode,
             active_messages=deepcopy(self.active_messages),
             max_turns=max_turns,
+            image_profile=image_profile,
         )
 
     def report_progress(self, message: str) -> None:
@@ -657,6 +756,7 @@ class OceanusApp(App, inherit_bindings=False):
         permission_mode: PermissionMode = PermissionMode.ASK,
         active_messages: list[dict] | None = None,
         max_turns: int = DEFAULT_MAX_TURNS,
+        image_profile: str = "",
     ) -> None:
         """ Runs the prompt. Executed in a background thread. """
         if active_messages is None:
@@ -712,6 +812,7 @@ class OceanusApp(App, inherit_bindings=False):
                 max_turns=max_turns,
                 workspace=self.workspace,
                 skill_loader=skill_loader,
+                image_profile=image_profile,
             )
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
@@ -778,6 +879,7 @@ class OceanusApp(App, inherit_bindings=False):
         self.query_one(ReasoningSelector).set_task_busy(False)
         self.query_one(PermissionSelector).set_task_busy(False)
         self.query_one(TurnSelector).set_task_busy(False)
+        self.query_one(ImageProfileSelector).set_task_busy(False)
 
         task_input = self.query_one("#task-input", PromptEditor)
         task_input.placeholder = "Ask Oceanus anything"

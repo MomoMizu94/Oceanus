@@ -91,6 +91,15 @@ def preflight_workflow(client, workflow, job_id):
             raise ValueError('ComfyUI returned invalid model choices.') from error
         if not isinstance(choices, list) or node['inputs'][field] not in choices:
             raise ValueError(f'Install the configured {field} file in ComfyUI before generating images.')
+    # Profiles from the user's file can name any sampler, so check that this ComfyUI has it
+    sampler_inputs = workflow['11']['inputs']
+    for field in ('sampler_name', 'scheduler'):
+        try:
+            choices = definitions['KSampler']['input']['required'][field][0]
+        except (KeyError, IndexError, TypeError) as error:
+            raise ValueError('ComfyUI returned invalid sampler choices.') from error
+        if not isinstance(choices, list) or sampler_inputs[field] not in choices:
+            raise ValueError(f'This ComfyUI has no {field} called {sampler_inputs[field]}. Fix the image profile.')
 
 
 def unload_active_ollama(model, deadline, should_cancel):
@@ -119,7 +128,7 @@ def unload_active_ollama(model, deadline, should_cancel):
         time.sleep(0.2)
 
 
-def collect_job_image(client, job_id, prefix):
+def collect_job_image(client, job_id):
     while True:
         reply = client.json('GET', '/history/' + job_id)
         history = reply.get(job_id)
@@ -140,11 +149,13 @@ def collect_job_image(client, job_id, prefix):
                     raise ValueError('Expected exactly one generated image.')
                 image = images[0]
                 filename = image.get('filename')
+                # PreviewImage names its files ComfyUI_temp_<5 random letters>_<number>_.png.
+                # The job's own history entry lists the file, so it can't be another job's picture.
                 if (not isinstance(filename, str) or len(filename) > 200
-                        or re.fullmatch(re.escape(prefix) + r'_[0-9]+_?\.png', filename) is None
-                        or image.get('subfolder') != '' or image.get('type') != 'output'):
+                        or re.fullmatch(r'ComfyUI_temp_[a-z]{5}_[0-9]+_?\.png', filename) is None
+                        or image.get('subfolder') != '' or image.get('type') != 'temp'):
                     raise ValueError('ComfyUI returned an unexpected image location.')
-                query = urlencode({'filename': filename, 'subfolder': '', 'type': 'output'})
+                query = urlencode({'filename': filename, 'subfolder': '', 'type': 'temp'})
                 return client.request('GET', '/view?' + query, max_bytes=MAX_IMAGE_BYTES)
         check_image_job(client.deadline, client.should_cancel)
         time.sleep(0.2)
@@ -197,14 +208,13 @@ def encode_generated_png(raw, metadata, size):
 
 
 def generate_local_image(config, prompt, negative_prompt, size, seed, *, active_model='',
-                         should_cancel=None, on_progress=None):
+                         should_cancel=None, on_progress=None, prompt_details=None):
     config = resolve_image_config(config)
-    profile = get_image_profile(config['profile'])
+    profile = get_image_profile(config)
     start = time.monotonic()
     deadline = start + config['timeout_seconds']
     job_id = str(uuid.uuid4())
-    prefix = 'oceanus-' + job_id
-    workflow = build_image_workflow(config, prompt, negative_prompt, size, seed, prefix)
+    workflow = build_image_workflow(config, prompt, negative_prompt, size, seed)
     workflow_hash = hashlib.sha256(json.dumps(workflow, sort_keys=True).encode()).hexdigest()
     client = LocalImageClient(config['comfy_url'], deadline, should_cancel)
     with image_job_lock(config['comfy_url']):
@@ -223,7 +233,7 @@ def generate_local_image(config, prompt, negative_prompt, size, seed, *, active_
             response = client.json('POST', '/prompt', {'prompt': workflow, 'prompt_id': job_id, 'client_id': job_id})
             if response.get('prompt_id') != job_id or response.get('node_errors'):
                 raise ValueError('ComfyUI did not accept the requested job ID and workflow. Update ComfyUI.')
-            raw = collect_job_image(client, job_id, prefix)
+            raw = collect_job_image(client, job_id)
         finally:
             try:
                 if on_progress is not None:
@@ -247,6 +257,9 @@ def generate_local_image(config, prompt, negative_prompt, size, seed, *, active_
             'ollama_unloaded': unloaded, 'comfy_memory_released': True,
             'note': 'Generated illustration, not evidence or a calculated chart. Model filenames do not verify weight contents.',
         }
+        # Saved in the PNG and the tool result when a separate model wrote the prompt
+        if prompt_details:
+            metadata.update(prompt_details)
         for field in profile['models']:
             metadata[field] = config[field]
         png = encode_generated_png(raw, metadata, size)
