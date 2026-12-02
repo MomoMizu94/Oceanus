@@ -100,6 +100,10 @@ class RunShellArguments(ToolArguments):
     command: str = Field(description="The exact shell commmand to execute.")
 
 
+class LoadSkillArguments(ToolArguments):
+    name: str = Field(description="Skill name from the list of available skills.")
+
+
 # PDFs
 
 class ReadPdfArguments(ToolArguments):

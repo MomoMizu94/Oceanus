@@ -33,6 +33,8 @@ class ToolContext:
     pdf_fetch_approval: Callable[[str], bool]
     # Limits Reddit lookups to the boards the user named in this task
     reddit_scope: object
+    # Tracks loaded skills; None when the run offers every tool and no load_skill
+    skill_loader: object = None
 
 
 def build_tool_arguments(model_arguments: object, runtime: dict[str, str], context: ToolContext) -> dict:

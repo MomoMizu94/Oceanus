@@ -22,13 +22,14 @@ from agent_core.tools.pdf import read_pdf
 from agent_core.tools.web_pdf import fetch_pdf
 from agent_core.tools.csv import profile_csv, analyze_csv, export_csv_report, export_csv_chart, lookup_csv_records
 from agent_core.tools.image_generation import generate_image
+from agent_core.tools.skill_loading import load_skill
 from agent_core.report_limits import MAX_MARKDOWN_CHARS
 from agent_core.tools.arguments import (
     AnalyzeCsvArguments, EditFileArguments, ExportCanvasArguments, ExportCsvChartArguments,
     ExportCsvReportArguments, ExportPdfArguments, FetchPageArguments, FetchPdfArguments,
     FindFilesArguments, GenerateImageArguments, ListDirectoryArguments, LookupCsvRecordsArguments,
     ProfileCsvArguments, ReadFileArguments, ReadFileLinesArguments, ReadPdfArguments,
-    RenderPageArguments, RunShellArguments, SearchFilesArguments, SearchRedditArguments,
+    LoadSkillArguments, RenderPageArguments, RunShellArguments, SearchFilesArguments, SearchRedditArguments,
     ToolArguments, WebSearchArguments, WriteFileArguments,
 )
 from agent_core.tools.schema import build_tool_schema, validate_tool_arguments
@@ -43,6 +44,12 @@ FILE_ACCESS = {
 }
 CANCELLABLE_FILE_ACCESS = {**FILE_ACCESS, "should_cancel": "should_cancel"}
 FILE_EXPORT = {**CANCELLABLE_FILE_ACCESS, "require_write_approval": "require_write_approval"}
+
+# Tools every request carries when skills are in use; skills add the others
+CORE_TOOLS = frozenset({
+    "read_file", "read_file_lines", "write_file", "edit_file",
+    "list_directory", "search_files", "find_files", "run_shell",
+})
 
 # "structured_result" tools get the {"tool", "status", "content"} envelope, so
 # error words inside file or page text can't be mistaken for a failed operation
@@ -373,6 +380,17 @@ TOOL_REGISTRY = {
             "media_type, bytes_written, node_count and edge_count after successful saving."
         ),
         "arguments": ExportCanvasArguments,
+    },
+    "load_skill": {
+        "handler": load_skill,
+        "runtime": {"skill_loader": "skill_loader"},
+        "structured_result": True,
+        "description": (
+            "Load one skill from the list of available skills in your instructions. "
+            "Returns the skill's instructions and enables its tools for the rest of the conversation. "
+            "Call it before starting a task the skill covers. Don't load skills the task doesn't need."
+        ),
+        "arguments": LoadSkillArguments,
     },
 }
 

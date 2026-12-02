@@ -33,8 +33,8 @@ from agent_core.model_discovery import list_ollama_models
 from agent_core.edit_approval_screen import EditApprovalScreen
 from agent_core.sensitive_approval_screen import SensitiveApprovalScreen
 from agent_core.instructions import build_system_prompt
-from agent_core.skills import prepare_skill_prompt
-from agent_core.tools.registry import TOOL_REGISTRY
+from agent_core.skills import add_skill_catalog, prepare_skill_prompt
+from agent_core.tools.registry import CORE_TOOLS, TOOL_REGISTRY
 from agent_core.web_approval_screen import WebApprovalScreen
 from agent_core.fetch_approval_screen import FetchApprovalScreen
 from agent_core.conversation_message import ConversationMessage
@@ -663,10 +663,19 @@ class OceanusApp(App, inherit_bindings=False):
             active_messages = deepcopy(history)
         try:
             coding_prompt = build_system_prompt(self.coding_prompt, workspace=self.workspace)
+            earlier_tasks = [item["content"] for item in earlier_submissions or []]
             coding_prompt, skill_notices = prepare_skill_prompt(
                 coding_prompt, task, available_tools=TOOL_REGISTRY, workspace=self.workspace,
-                earlier_tasks=[item["content"] for item in earlier_submissions or []],
+                earlier_tasks=earlier_tasks,
             )
+            # List the skills the model can load itself; their tools are added when it loads one
+            coding_prompt, skill_loader, catalog_warnings = add_skill_catalog(
+                coding_prompt, task, core_tools=CORE_TOOLS, workspace=self.workspace,
+                earlier_tasks=earlier_tasks,
+            )
+            for warning in catalog_warnings:
+                if warning not in skill_notices:
+                    skill_notices.append(warning)
             coding_prompt += permission_instructions(permission_mode)
             for notice in skill_notices:
                 self.report_progress(notice)
@@ -702,6 +711,7 @@ class OceanusApp(App, inherit_bindings=False):
                 permission_mode=permission_mode,
                 max_turns=max_turns,
                 workspace=self.workspace,
+                skill_loader=skill_loader,
             )
         except Exception as error:
             message = f"{type(error).__name__}: {error}"

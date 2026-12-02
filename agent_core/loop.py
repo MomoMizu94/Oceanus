@@ -13,6 +13,7 @@ from agent_core.tools.registry import (
     has_structured_result, TOOL_REGISTRY,
 )
 from agent_core.tools.context import ToolContext, build_tool_arguments
+from agent_core.skills import SkillLoader, previously_loaded_skills
 from agent_core.tools.reddit import RedditLookupScope
 from agent_core.shell_sandbox import ShellSandboxError
 from agent_core.compaction_runtime import compact_before_request
@@ -59,10 +60,13 @@ def run_agent(
         permission_mode: PermissionMode | str = PermissionMode.ASK,
         followups_waiting: Callable[[], bool] | None = None,
         workspace: Path | None = None,
+        skill_loader: SkillLoader | None = None,
         ) -> str | None:
     """Run a task. Return None for a requested handoff after a complete tool batch.
 
     Tools work in workspace, or in the current directory when it is None.
+    With a skill_loader, requests carry the core tools, load_skill and the
+    tools of loaded skills. Without one, they carry every permitted tool.
     """
 
     permission_mode = PermissionMode(permission_mode)
@@ -138,6 +142,21 @@ def run_agent(
     unknown_tools = permitted_tools - registered_tools
     if unknown_tools:
         raise ValueError(f"Unknown allowed tools: {', '.join(sorted(unknown_tools))}")
+
+    # Without a skill loader there is nothing to load, so load_skill isn't offered
+    if skill_loader is None:
+        offered_tools = set()
+        for name in permitted_tools:
+            if "skill_loader" not in get_tool_runtime(name):
+                offered_tools.add(name)
+        permitted_tools = frozenset(offered_tools)
+
+    def current_tools() -> frozenset[str]:
+        """ Tools the model may use right now """
+        if skill_loader is None:
+            return permitted_tools
+        # The allowlist still applies to tools a skill switches on
+        return permitted_tools & frozenset(skill_loader.active_tools())
     
     user_message = {"role": "user", "content": task}
 
@@ -240,7 +259,14 @@ def run_agent(
         render_approval=request_render_approval,
         pdf_fetch_approval=request_pdf_fetch_approval,
         reddit_scope=reddit_scope,
+        skill_loader=skill_loader,
     )
+
+    if skill_loader is not None:
+        # Skills loaded earlier in this conversation keep their tools in later tasks
+        for skill_name in previously_loaded_skills(active_messages):
+            if skill_name in skill_loader.skills:
+                skill_loader.activate(skill_name)
 
     compacted_this_task = False
     recovery_attempts = 0
@@ -248,7 +274,6 @@ def run_agent(
     recovering_qwen = False
     request_reasoning = reasoning
     recent_outcomes: deque[str] = deque(maxlen=PROGRESS_AFTER_TOOL_CALLS)
-    tool_schemas = get_tool_schemas(permitted_tools)
     first_edit_turn = None
 
     for turn in range(1, max_turns + 1):
@@ -270,8 +295,9 @@ def run_agent(
                 context, turn, max_turns, progress_due=progress_due,
                 first_edit_done=first_edit_turn == turn - 1,
             )
-            request_tools = permitted_tools
-            request_schemas = tool_schemas
+            # Loading a skill in the previous turn adds its tools from this request on
+            request_tools = current_tools()
+            request_schemas = get_tool_schemas(request_tools)
             final_recovery_turn = recovering_qwen and turn == max_turns
             if final_recovery_turn:
                 request_tools = set()
@@ -410,6 +436,14 @@ def run_agent(
                 try:
                     if tool_name not in permitted_tools:
                         raise PermissionError(f"Tool is not allowed for this run: {tool_name}")
+                    if tool_name not in current_tools():
+                        # Only possible with skills: tell the model which skill provides the tool
+                        skill_name = skill_loader.skill_for_tool(tool_name)
+                        if skill_name is None:
+                            raise PermissionError(f"Tool {tool_name} isn't available in this conversation")
+                        raise PermissionError(
+                            f"Tool {tool_name} isn't loaded. Call load_skill with name {skill_name!r} first."
+                        )
 
                     report_progress(f"Running tool: {tool_name}")
                     arguments = json.loads(tool_call.function.arguments)

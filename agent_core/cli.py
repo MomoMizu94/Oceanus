@@ -12,13 +12,13 @@ from agent_core.memory.recovery import (
 )
 from agent_core.shell_sandbox import validate_workspace_root
 from agent_core.guardrails import approve_shell, approve_file
-from agent_core.tools.registry import TOOL_REGISTRY
+from agent_core.tools.registry import CORE_TOOLS, TOOL_REGISTRY
 from agent_core.search_approval import approve_search
 from agent_core.edit_approval import approve_edit
 from agent_core.sensitive_approval import approve_sensitive_access
 from agent_core.filename_approval import approve_discovery
 from agent_core.instructions import build_system_prompt
-from agent_core.skills import discover_skills, prepare_skill_prompt
+from agent_core.skills import add_skill_catalog, discover_skills, prepare_skill_prompt
 from agent_core.web_approval import approve_web_search
 from agent_core.fetch_approval import approve_page_fetch, approve_pdf_fetch, approve_page_render
 
@@ -160,6 +160,15 @@ def main() -> None:
         coding_prompt, skill_notices = prepare_skill_prompt(
             coding_prompt, arguments.task, available_tools=skill_tools, workspace=workspace,
         )
+        # List the skills the model can load itself; their tools are added when it loads one
+        # Tools named with --tools are the user's chosen set, available from the start
+        starting_tools = CORE_TOOLS if allowed_tools is None else allowed_tools
+        coding_prompt, skill_loader, catalog_warnings = add_skill_catalog(
+            coding_prompt, arguments.task, core_tools=starting_tools, workspace=workspace,
+        )
+        for warning in catalog_warnings:
+            if warning not in skill_notices:
+                skill_notices.append(warning)
     except (OSError, ValueError) as error:
         parser.error(f"Could not load instructions: {error}")
 
@@ -205,5 +214,6 @@ def main() -> None:
         on_render_approval=approve_page_render,
         on_pdf_fetch_approval=approve_pdf_fetch,
         workspace=workspace,
+        skill_loader=skill_loader,
     )
     print("Agent:", answer)

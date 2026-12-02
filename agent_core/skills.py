@@ -1,6 +1,7 @@
 """ Discover local skills and load explicitly requested instructions """
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -9,12 +10,15 @@ import tomllib
 
 import yaml
 
+import agents.coding
 from agent_core.instructions import _read_instruction_text
 
 
 MAX_SKILL_ENTRIES = 512
 MAX_ACTIVE_SKILLS = 8
 MAX_SKILL_PROMPT_BYTES = 192 * 1024
+# Skills that ship with Oceanus; an installed skill with the same name replaces one
+BUILT_IN_SKILL_DIRECTORY = Path(agents.coding.__file__).resolve().parent / "skills"
 SKILL_NAME = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 SKILL_MENTION = re.compile(r"(?<![\w\\$/])\$([a-z][a-z0-9_-]*)(?![\w$/-])")
 
@@ -29,6 +33,8 @@ class Skill:
     description: str
     path: Path
     body: str
+    # Oceanus tools the skill switches on when it is loaded, from its "tools" frontmatter
+    tools: tuple[str, ...] = ()
 
 
 def skill_directories() -> list[Path]:
@@ -93,7 +99,13 @@ def _load_skill(path: Path) -> Skill:
     body = "".join(lines[end + 1:])
     if not body.strip():
         raise ValueError(f"{path} has no skill instructions")
-    return Skill(name, description.strip(), path, body)
+    tools = metadata.get("tools", [])
+    if not isinstance(tools, list):
+        raise ValueError(f"{path}: tools must be a list of tool names")
+    for tool in tools:
+        if not isinstance(tool, str) or re.fullmatch(r"[a-z][a-z0-9_]*", tool) is None:
+            raise ValueError(f"{path}: invalid tool name {tool!r}")
+    return Skill(name, description.strip(), path, body, tuple(tools))
 
 
 def discover_skills() -> tuple[list[Skill], list[str]]:
@@ -237,21 +249,30 @@ def _dependency_warnings(skill: Skill, available_tools: set[str]) -> list[str]:
     return warnings
 
 
-def prepare_skill_prompt(
-    base_prompt: str, task: str, *, available_tools: Iterable[str],
-    workspace: Path | None = None, earlier_tasks: Iterable[str] = (),
-) -> tuple[str, list[str]]:
-    """ Activate skills for this submitted task and all its model turns """
+def selected_skill_names(
+    task: str, *, workspace: Path | None = None, earlier_tasks: Iterable[str] = (),
+) -> list[str]:
+    """ Skills named with $name in this submission, plus the workspace's always list """
     names = workspace_skill_names(workspace)
     for submission in (*earlier_tasks, task):
         for name in requested_skill_names(submission):
             if name not in names:
                 names.append(name)
+    return names
+
+
+def prepare_skill_prompt(
+    base_prompt: str, task: str, *, available_tools: Iterable[str],
+    workspace: Path | None = None, earlier_tasks: Iterable[str] = (),
+) -> tuple[str, list[str]]:
+    """ Activate skills for this submitted task and all its model turns """
+    names = selected_skill_names(task, workspace=workspace, earlier_tasks=earlier_tasks)
     if not names:
         return base_prompt, []
     if len(names) > MAX_ACTIVE_SKILLS:
         raise ValueError(f"Request at most {MAX_ACTIVE_SKILLS} skills per task")
-    catalog, warnings = discover_skills()
+    installed, warnings = discover_skills()
+    catalog = all_skills(installed)
     selected = []
     for name in names:
         matches = [skill for skill in catalog if skill.name == name]
@@ -293,3 +314,166 @@ def prepare_skill_prompt(
     notices = [f"Skill active for this task: ${skill.name} ({skill.path})" for skill in selected]
     notices.extend(warnings)
     return base_prompt + section, notices
+
+
+def _load_built_in_skills() -> tuple[Skill, ...]:
+    skills = []
+    if not BUILT_IN_SKILL_DIRECTORY.is_dir():
+        return ()
+    for folder in sorted(BUILT_IN_SKILL_DIRECTORY.iterdir()):
+        path = folder / "SKILL.md"
+        if folder.is_dir() and path.is_file():
+            # A broken built-in skill is a bug in Oceanus, so let the error surface
+            skills.append(_load_skill(path))
+    return tuple(skills)
+
+
+# Built-in skills ship with the app and don't change while it runs, so read them once
+_BUILT_IN_SKILLS = _load_built_in_skills()
+
+
+def built_in_skills() -> list[Skill]:
+    """ Skills shipped with Oceanus in agents/coding/skills """
+    return list(_BUILT_IN_SKILLS)
+
+
+def all_skills(installed: list[Skill]) -> list[Skill]:
+    """ Installed skills plus built-in ones; an installed skill replaces a built-in one with its name """
+    installed_names = {skill.name for skill in installed}
+    combined = list(installed)
+    for skill in built_in_skills():
+        if skill.name not in installed_names:
+            combined.append(skill)
+    combined.sort(key=lambda skill: (skill.name, str(skill.path)))
+    return combined
+
+
+def is_copied_system_skill(skill: Skill) -> bool:
+    """ Skills in .system are copies from Codex and may expect tools Oceanus lacks """
+    return skill.path.parent.parent.name == ".system"
+
+
+def loadable_skills(installed: list[Skill]) -> list[Skill]:
+    """ Skills the model may load itself: built-in ones and the user's own, not .system copies """
+    candidates = []
+    for skill in all_skills(installed):
+        if not is_copied_system_skill(skill):
+            candidates.append(skill)
+    # Two installed skills with one name are ambiguous; leave both out of the catalog
+    counts = {}
+    for skill in candidates:
+        counts[skill.name] = counts.get(skill.name, 0) + 1
+    return [skill for skill in candidates if counts[skill.name] == 1]
+
+
+class SkillLoader:
+    """ Tracks which skills a conversation has loaded and the tools they switch on.
+
+    The model always gets the core tools and load_skill. Loading a skill adds
+    its tools for the rest of the conversation.
+    """
+
+    def __init__(self, skills: Iterable[Skill], core_tools: Iterable[str]):
+        self.skills = {skill.name: skill for skill in skills}
+        self.core_tools = frozenset(core_tools)
+        self.loaded: list[str] = []
+
+    def activate(self, name: str) -> Skill:
+        skill = self.skills.get(name)
+        if skill is None:
+            available = ", ".join(sorted(self.skills)) or "none"
+            raise ValueError(f"Unknown skill {name!r}. Available skills: {available}")
+        if name not in self.loaded:
+            self.loaded.append(name)
+        return skill
+
+    def active_tools(self) -> set[str]:
+        tools = set(self.core_tools)
+        tools.add("load_skill")
+        for name in self.loaded:
+            tools.update(self.skills[name].tools)
+        return tools
+
+    def skill_for_tool(self, tool_name: str) -> str | None:
+        """ The skill that would switch on this tool, if any """
+        for skill in self.skills.values():
+            if tool_name in skill.tools:
+                return skill.name
+        return None
+
+    def load(self, name: str) -> str:
+        """ The load_skill tool: switch the skill on and return its instructions """
+        skill = self.activate(name)
+        tools = ", ".join(skill.tools) or "none"
+        return (
+            f"Loaded skill {skill.name}. Tools it adds for the rest of this conversation: {tools}.\n"
+            f"Skill directory: {skill.path.parent}\n\n{skill.body}"
+        )
+
+
+def skill_catalog_prompt(loader: SkillLoader) -> str:
+    """ The list of loadable skills that goes into the system prompt """
+    if not loader.skills:
+        return ""
+    lines = [
+        "",
+        "",
+        "Skills add instructions and tools for one kind of task. Before you start a task that "
+        "matches a skill below, call load_skill with its name. It returns the skill's instructions "
+        "and enables its tools for the rest of the conversation. A skill that is already loaded "
+        "or selected for this task doesn't need loading again.",
+        "Available skills:",
+    ]
+    for name in sorted(loader.skills):
+        lines.append(f"- {name}: {loader.skills[name].description}")
+    return "\n".join(lines)
+
+
+def previously_loaded_skills(messages: list[dict]) -> list[str]:
+    """ Names from successful load_skill calls in a conversation, in order """
+    statuses = {}
+    for message in messages:
+        if message.get("role") != "tool":
+            continue
+        try:
+            envelope = json.loads(message.get("content") or "")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(envelope, dict) and envelope.get("tool") == "load_skill":
+            statuses[message.get("tool_call_id")] = envelope.get("status")
+
+    names = []
+    for message in messages:
+        if message.get("role") != "assistant":
+            continue
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if function.get("name") != "load_skill" or statuses.get(call.get("id")) != "success":
+                continue
+            try:
+                name = json.loads(function.get("arguments") or "{}").get("name")
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if isinstance(name, str) and name not in names:
+                names.append(name)
+    return names
+
+
+def build_skill_loader(selected_names: Iterable[str], core_tools: Iterable[str]) -> tuple[SkillLoader, list[str]]:
+    """ A loader with the catalog skills; skills selected with $name start loaded """
+    installed, warnings = discover_skills()
+    loader = SkillLoader(loadable_skills(installed), core_tools)
+    for name in selected_names:
+        if name in loader.skills:
+            loader.activate(name)
+    return loader, warnings
+
+
+def add_skill_catalog(
+    prompt: str, task: str, *, core_tools: Iterable[str],
+    workspace: Path | None = None, earlier_tasks: Iterable[str] = (),
+) -> tuple[str, SkillLoader, list[str]]:
+    """ Add the list of loadable skills to a system prompt and return the loader for run_agent """
+    selected = selected_skill_names(task, workspace=workspace, earlier_tasks=earlier_tasks)
+    loader, warnings = build_skill_loader(selected, core_tools)
+    return prompt + skill_catalog_prompt(loader), loader, warnings
