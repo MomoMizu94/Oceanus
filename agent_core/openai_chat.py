@@ -2,8 +2,10 @@
 
 # Oceanus already saves conversations in OpenAI's format, so messages are sent unchanged.
 # The official openai package reads OPENAI_API_KEY and OPENAI_BASE_URL from the environment.
+import httpx
 import openai
 
+from agent_core.cancellable_http import CancellableTransport, cancel_when
 from agent_core.chat_reply import (
     ChatResponse, Choice, ModelConnectionError, ModelTimeoutError, ReplyMessage, ToolCall,
     ToolFunction, Usage,
@@ -46,9 +48,31 @@ def build_request(model: str, messages: list[dict], *, tools: list[dict] | None,
     return request
 
 
+class OpenAITransport(CancellableTransport):
+    """ A cancellable connection whose cancel error the openai package doesn't retry """
+
+    def cancelled_error(self, request: httpx.Request) -> Exception:
+        # The openai package retries network errors after a pause of up to 8 seconds.
+        # It passes its own errors on at once, so Esc doesn't wait for those pauses.
+        return openai.APIConnectionError(message="The request was cancelled", request=request)
+
+
+def oceanus_error(error: openai.OpenAIError) -> Exception:
+    """ Turn an error from the openai package into the error Oceanus shows """
+    # A timeout is also a connection error, so it's checked first
+    if isinstance(error, openai.APITimeoutError):
+        return ModelTimeoutError(f"OpenAI did not answer in time: {error}")
+    if isinstance(error, openai.APIConnectionError):
+        return ModelConnectionError(f"Could not reach OpenAI: {error}")
+    if isinstance(error, openai.APIStatusError):
+        return ModelConnectionError(f"OpenAI returned HTTP {error.status_code}: {error.message}")
+    # For example, OPENAI_API_KEY isn't set
+    return ModelConnectionError(f"OpenAI request failed: {error}")
+
+
 def send_request(request: dict, timeout_seconds: float | None, max_retries: int) -> dict:
     """ Send one chat request and return OpenAI's answer as a dictionary """
-    # This is the only function here that uses the network.
+    # This is the only function here that waits for a whole answer.
     # Tests replace it to fake answers without contacting OpenAI.
     try:
         client = openai.OpenAI(max_retries=max_retries)
@@ -56,16 +80,104 @@ def send_request(request: dict, timeout_seconds: float | None, max_retries: int)
         if timeout_seconds is not None:
             options["timeout"] = timeout_seconds
         response = client.chat.completions.create(**request, **options)
-    except openai.APITimeoutError as error:
-        raise ModelTimeoutError(f"OpenAI did not answer in time: {error}") from error
-    except openai.APIConnectionError as error:
-        raise ModelConnectionError(f"Could not reach OpenAI: {error}") from error
-    except openai.APIStatusError as error:
-        raise ModelConnectionError(f"OpenAI returned HTTP {error.status_code}: {error.message}") from error
     except openai.OpenAIError as error:
-        # For example, OPENAI_API_KEY isn't set
-        raise ModelConnectionError(f"OpenAI request failed: {error}") from error
+        raise oceanus_error(error) from error
     return response.model_dump()
+
+
+def open_chat_stream(request: dict, timeout_seconds: float | None, max_retries: int, should_cancel=None):
+    """ Send a streaming chat request and yield each piece OpenAI sends, as a dictionary """
+    # This is the only streaming function here that uses the network.
+    # Tests replace it with a list of recorded pieces.
+    # When should_cancel turns true, the connection is cut and InterruptedError is raised.
+    options = {"stream": True, "stream_options": {"include_usage": True}}
+    if timeout_seconds is not None:
+        options["timeout"] = timeout_seconds
+    transport = OpenAITransport()
+    try:
+        # DefaultHttpxClient keeps the openai package's own timeouts and connection limits
+        with openai.DefaultHttpxClient(transport=transport) as http_client, cancel_when(should_cancel, transport):
+            client = openai.OpenAI(max_retries=max_retries, http_client=http_client)
+            with client.chat.completions.create(**request, **options) as stream:
+                for chunk in stream:
+                    if transport.cancelled:
+                        break
+                    yield chunk.model_dump()
+    except openai.OpenAIError as error:
+        if transport.cancelled:
+            raise InterruptedError("The model request was cancelled") from None
+        raise oceanus_error(error) from error
+    except httpx.HTTPError as error:
+        # A connection that breaks after the answer started arrives here
+        if transport.cancelled:
+            raise InterruptedError("The model request was cancelled") from None
+        raise ModelConnectionError(f"Lost the connection to OpenAI: {error}") from error
+    if transport.cancelled:
+        raise InterruptedError("The model request was cancelled")
+
+
+def add_tool_call_piece(calls_by_index: dict, piece: dict) -> None:
+    """ Add one streamed piece of a tool call to the call it belongs to """
+    # OpenAI sends the call's id and name first. The arguments follow in many small pieces.
+    # index tells which call a piece belongs to when the model asks for several tools.
+    index = piece.get("index", 0)
+    if index not in calls_by_index:
+        calls_by_index[index] = {"id": "", "type": "function", "function": {"name": "", "arguments": ""}}
+    call = calls_by_index[index]
+    if piece.get("id"):
+        call["id"] = piece["id"]
+    function = piece.get("function") or {}
+    if function.get("name"):
+        call["function"]["name"] += function["name"]
+    if function.get("arguments"):
+        call["function"]["arguments"] += function["arguments"]
+
+
+def read_stream(chunks, on_delta=None) -> dict:
+    """ Join OpenAI's streamed pieces into the same answer a non-streamed request gets """
+    # on_delta("content", text) gets each new piece of text as it arrives
+    content_parts = []
+    calls_by_index = {}
+    finish_reason = None
+    usage = None
+    model = ""
+    for chunk in chunks:
+        model = chunk.get("model") or model
+        # With include_usage, the token counts come in one last piece that has no choices
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            # Oceanus asks for one answer, which is choice 0
+            if choice.get("index", 0) != 0:
+                continue
+            delta = choice.get("delta") or {}
+            text = delta.get("content")
+            if text:
+                content_parts.append(text)
+                if on_delta is not None:
+                    on_delta("content", text)
+            for piece in delta.get("tool_calls") or []:
+                add_tool_call_piece(calls_by_index, piece)
+            if choice.get("finish_reason"):
+                finish_reason = choice["finish_reason"]
+
+    # A stream that stopped early has no finish reason, and its tool calls may be cut off
+    if finish_reason is None:
+        raise ModelConnectionError("OpenAI's answer stopped before it was finished")
+    content = None
+    if content_parts:
+        content = "".join(content_parts)
+    message = {"role": "assistant", "content": content}
+    if calls_by_index:
+        tool_calls = []
+        for index in sorted(calls_by_index):
+            call = calls_by_index[index]
+            if not call["id"]:
+                raise ModelConnectionError("OpenAI sent a tool call without an id")
+            tool_calls.append(call)
+        message["tool_calls"] = tool_calls
+    return {"model": model, "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+            "usage": usage}
 
 
 def parse_reply(data: dict) -> ChatResponse:
@@ -97,12 +209,12 @@ def parse_reply(data: dict) -> ChatResponse:
 def complete(
     model: str, messages: list[dict], tools: list[dict] | None = None, *,
     max_completion_tokens: int, stream: bool = False, timeout: float | None = None,
-    max_retries: int | None = None, **sampling,
+    max_retries: int | None = None, on_delta=None, should_cancel=None, **sampling,
 ) -> ChatResponse:
     """ Send one chat request to OpenAI and return the reply """
     # max_retries=0 turns retries off. Without it, a failed request is tried twice more.
-    if stream:
-        raise ValueError("Streaming isn't supported yet")
+    # With stream=True, on_delta(kind, text) sees the reply as it's written,
+    # and should_cancel() can stop the request at any moment.
     unknown = sorted(set(sampling) - set(SAMPLING_OPTIONS))
     if unknown:
         raise TypeError(f"Unsupported OpenAI options: {', '.join(unknown)}")
@@ -110,5 +222,13 @@ def complete(
     request = build_request(model, messages, tools=tools, max_completion_tokens=max_completion_tokens,
                             sampling=sampling)
     retries = DEFAULT_RETRIES if max_retries is None else max_retries
+    if stream:
+        chunks = open_chat_stream(request, timeout, retries, should_cancel)
+        try:
+            data = read_stream(chunks, on_delta)
+        finally:
+            # Close the connection now, even when a broken piece stopped the reading
+            chunks.close()
+        return parse_reply(data)
     data = send_request(request, timeout, retries)
     return parse_reply(data)
