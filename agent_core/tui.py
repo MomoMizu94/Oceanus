@@ -905,7 +905,9 @@ class OceanusApp(App, inherit_bindings=False):
         def resume_here(path: Path | None) -> None:
             self.restore_session(path, required_workspace=workspace)
 
-        picker = SessionPicker([], directory=self.session_path.parent, workspace=workspace)
+        picker = SessionPicker(
+            [], directory=self.session_path.parent, workspace=workspace, open_path=self.session_path,
+        )
         self.push_screen(picker, resume_here)
 
     def action_open_session(self) -> None:
@@ -944,7 +946,8 @@ class OceanusApp(App, inherit_bindings=False):
             self.notify("No saved sessions found.")
             return
 
-        self.push_screen(SessionPicker(paths), self.restore_session)
+        picker = SessionPicker(paths, directory=self.session_path.parent, open_path=self.session_path)
+        self.push_screen(picker, self.restore_session)
 
     def restore_session(self, path: Path | None, *, required_workspace: Path | None = None) -> None:
         if path is None:

@@ -46,7 +46,7 @@ Type `/` in the Oceanus prompt to see the full list. Use the arrow keys to pick 
 
 | Command | What it does |
 | --- | --- |
-| `/continue` | Pick up a saved conversation in current directory. |
+| `/continue` | Pick up a saved conversation in current directory. Press Delete, then `y`, to delete one. |
 | `/model` | Choose which model to use. |
 | `/reasoning` | Adjust how much the model thinks, if it supports that setting. |
 | `/permissions` | Choose when Oceanus asks before taking an action. |

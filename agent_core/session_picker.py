@@ -9,6 +9,7 @@ from textual.screen import ModalScreen
 from textual.widgets import OptionList, Static
 
 from agent_core.memory.session import load_session_state
+from agent_core.memory.session_delete import delete_session
 
 
 def workspace_sessions(directory: Path, workspace: Path) -> list[tuple[float, Path, str]]:
@@ -37,7 +38,10 @@ class SessionPicker(ModalScreen[Path | None]):
     """ Return selected session path, or None when cancelled """
 
     BINDINGS = [
-        ("escape", "cancel", "Cancel")
+        ("escape", "cancel", "Cancel"),
+        ("delete", "ask_delete", "Delete"),
+        ("y", "confirm_delete", "Yes"),
+        ("n", "cancel_delete", "No"),
     ]
 
     DEFAULT_CSS = """
@@ -59,12 +63,20 @@ class SessionPicker(ModalScreen[Path | None]):
     }
     """
 
-    def __init__(self, paths: list[Path], *, directory: Path | None = None, workspace: Path | None = None) -> None:
+    def __init__(
+        self, paths: list[Path], *, directory: Path | None = None, workspace: Path | None = None,
+        open_path: Path | None = None,
+    ) -> None:
         """ Session screen initialization """
         super().__init__()
         self.paths = paths
         self.directory = directory
         self.workspace = workspace
+        # The conversation shown in the app right now. It can't be deleted.
+        self.open_path = open_path
+        # The row waiting for y or n after Delete was pressed
+        self.pending_delete: int | None = None
+        self.default_hint = "↑↓ select   Enter open   Del delete   Esc close"
 
     def compose(self) -> ComposeResult:
         with Vertical(id="session-dialog"):
@@ -73,7 +85,7 @@ class SessionPicker(ModalScreen[Path | None]):
                 *(Text(path.name) for path in self.paths),
                 id="session-list"
             )
-            yield Static("↑↓ select   Enter open   Esc close", id="session-hint", markup=False)
+            yield Static(self.default_hint, id="session-hint", markup=False)
 
     def on_mount(self) -> None:
         options = self.query_one("#session-list", OptionList)
@@ -98,7 +110,8 @@ class SessionPicker(ModalScreen[Path | None]):
             options.add_option(Text(f"{date}   {title}"))
         if rows:
             options.highlighted = 0
-            hint.update("↑↓ select   Enter resume   Esc close")
+            self.default_hint = "↑↓ select   Enter resume   Del delete   Esc close"
+            hint.update(self.default_hint)
         else:
             hint.update("No saved conversations in this workspace. Esc closes this list.")
 
@@ -106,5 +119,65 @@ class SessionPicker(ModalScreen[Path | None]):
         event.stop()
         self.dismiss(self.paths[event.option_index])
 
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        # Moving to another row cancels a delete that is waiting for y
+        if self.pending_delete is not None and event.option_index != self.pending_delete:
+            self.action_cancel_delete()
+
     def action_cancel(self) -> None:
+        # Esc first cancels a waiting delete, and closes the list the next time
+        if self.pending_delete is not None:
+            self.action_cancel_delete()
+            return
         self.dismiss(None)
+
+    def action_ask_delete(self) -> None:
+        """ Ask before deleting the highlighted conversation """
+        index = self.query_one("#session-list", OptionList).highlighted
+        hint = self.query_one("#session-hint", Static)
+        if index is None or index >= len(self.paths) or self.directory is None:
+            return
+        path = self.paths[index]
+        if self.open_path is not None and path.resolve() == self.open_path.resolve():
+            hint.update("This conversation is open now, so it can't be deleted.")
+            return
+        self.pending_delete = index
+        hint.update("Delete this conversation for good?   y delete   n keep")
+
+    def action_cancel_delete(self) -> None:
+        if self.pending_delete is None:
+            return
+        self.pending_delete = None
+        self.query_one("#session-hint", Static).update(self.default_hint)
+
+    def action_confirm_delete(self) -> None:
+        if self.pending_delete is None:
+            return
+        index = self.pending_delete
+        self.pending_delete = None
+        self.delete_row(index)
+
+    @work(exclusive=True)
+    async def delete_row(self, index: int) -> None:
+        """ Delete one conversation file, then remove its row """
+        hint = self.query_one("#session-hint", Static)
+        options = self.query_one("#session-list", OptionList)
+        path = self.paths[index]
+        hint.update("Deleting…")
+        try:
+            # Checking the other conversations for shared images reads files, so it runs in a thread
+            removed_images = await asyncio.to_thread(delete_session, path, self.directory)
+        except (OSError, ValueError) as error:
+            hint.update(f"Could not delete it: {error}")
+            return
+        del self.paths[index]
+        options.remove_option_at_index(index)
+        if not self.paths:
+            hint.update("Deleted. No saved conversations are left here. Esc closes this list.")
+            return
+        message = "Deleted."
+        if removed_images == 1:
+            message = "Deleted, with 1 pasted image only it used."
+        elif removed_images > 1:
+            message = f"Deleted, with {removed_images} pasted images only it used."
+        hint.update(message + "   " + self.default_hint)
