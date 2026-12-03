@@ -107,6 +107,28 @@ def shift_indent(new_text: str, old_indent: str, file_indent: str) -> str:
             )
     return "".join(shifted)
 
+def keep_trailing_spaces(replacement: str, matched_text: str) -> str:
+    """ Put back the file's spaces at line ends on lines that new_text keeps """
+    # A loose match ignored the file's spaces at line ends, so new_text usually lacks them.
+    # In Markdown, two spaces at a line end make a line break, so dropping them changes the page.
+    file_lines = matched_text.splitlines()
+    next_file_line = 0
+    kept_lines = []
+    for line in replacement.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        ending = line[len(body):]
+        text = body.rstrip()
+        # Only lines with text and without spaces at their end can get the file's spaces back
+        if text and text == body:
+            # Look further down the matched lines, so the order stays the same
+            for index in range(next_file_line, len(file_lines)):
+                if file_lines[index].rstrip() == text:
+                    body = file_lines[index]
+                    next_file_line = index + 1
+                    break
+        kept_lines.append(body + ending)
+    return "".join(kept_lines)
+
 def replace_once(original: str, old_text: str, new_text: str) -> tuple[str, str]:
     """ Replace one match of old_text, and say how it matched """
     if not all(isinstance(value, str) for value in (original, old_text, new_text)):
@@ -142,11 +164,21 @@ def replace_once(original: str, old_text: str, new_text: str) -> tuple[str, str]
         raise ValueError(AMBIGUOUS_MESSAGE)
 
     start, end, file_indent, old_indent = matches[0]
+    matched_text = original[start:end]
     replacement = new_text
     if match_mode == SHIFTED_INDENT_MATCH:
         replacement = shift_indent(new_text, old_indent, file_indent)
-    # A file with Windows line breaks keeps them, even when the model wrote plain ones
-    if "\r\n" in original[start:end] and "\r" not in replacement:
+    replacement = keep_trailing_spaces(replacement, matched_text)
+    # When the match reaches a last line without a line break, don't add one
+    old_ends_with_break = old_text.endswith(("\n", "\r"))
+    if old_ends_with_break and not matched_text.endswith(("\n", "\r")):
+        if replacement.endswith("\r\n"):
+            replacement = replacement[:-2]
+        elif replacement.endswith(("\n", "\r")):
+            replacement = replacement[:-1]
+    # A file with Windows line breaks keeps them, even when the model wrote plain ones.
+    # The break right after the match counts too, for a match that holds no break of its own.
+    if "\r\n" in original[start:end + 2] and "\r" not in replacement:
         replacement = replacement.replace("\n", "\r\n")
     return original[:start] + replacement + original[end:], match_mode
 
