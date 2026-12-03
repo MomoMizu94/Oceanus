@@ -41,6 +41,7 @@ from agent_core.web_approval_screen import WebApprovalScreen
 from agent_core.fetch_approval_screen import FetchApprovalScreen
 from agent_core.conversation_message import ConversationMessage
 from agent_core.streamed_reply import PieceBuffer, StreamedReply
+from agent_core.user_settings import load_settings, save_setting
 from agent_core.image_preview import ImagePreview
 from agent_core.greeting import GreetingPortrait
 from agent_core.wal_theme import load_wal_theme
@@ -176,7 +177,9 @@ class OceanusApp(App, inherit_bindings=False):
         # Pieces of the reply the model is writing now, and the widget that shows them
         self.stream_pieces = PieceBuffer()
         self.streamed_reply: StreamedReply | None = None
-        self.expand_thinking = False
+        # /thinking switches this, and ~/.oceanus/settings.json remembers it
+        settings, self.settings_warning = load_settings()
+        self.expand_thinking = settings["expand_thinking"]
         # The UI owns the queue. The worker only checks this flag between tool batches
         self.followup_event = Event()
         self.conversation_history: list[dict] = []
@@ -223,6 +226,8 @@ class OceanusApp(App, inherit_bindings=False):
 
     async def on_mount(self) -> None:
         # Runs after interface mounts
+        if self.settings_warning is not None:
+            self.notify(self.settings_warning, severity="warning")
         editor = self.query_one(PromptEditor)
         editor.command_menu = self.query_one(CommandMenu)
         editor.command_names = set(self.command_descriptions())
@@ -412,7 +417,7 @@ class OceanusApp(App, inherit_bindings=False):
             "exit": self.action_quit, "continue": self.action_continue_session,
             "open": self.action_open_session,
             "cancel": self.action_cancel_task, "skills": editor.action_choose_skill,
-            "save": self.retry_session_save,
+            "save": self.retry_session_save, "thinking": self.toggle_thinking,
         }
         actions.update(system_actions)
         result = actions[name]()
@@ -1131,6 +1136,22 @@ class OceanusApp(App, inherit_bindings=False):
             self.write_message(RECOVERY_NOTICE, kind="notice")
         conversation.scroll_end(animate=False)
         self.query_one("#task-input", PromptEditor).focus()
+
+    def toggle_thinking(self) -> None:
+        """ Switch whether new thinking blocks start open, and remember the choice """
+        self.expand_thinking = not self.expand_thinking
+        if self.expand_thinking:
+            choice = "Thinking blocks now start open."
+        else:
+            choice = "Thinking blocks now start folded."
+        # Blocks already on screen keep their state, so a long conversation doesn't jump around
+        try:
+            save_setting("expand_thinking", self.expand_thinking)
+        except OSError as error:
+            self.notify(f"{choice} This lasts until Oceanus closes, because saving failed: {error}",
+                        severity="warning")
+            return
+        self.notify(choice)
 
     def write_saved_thinking(self, message: dict) -> None:
         """ Show a saved reply's thinking as a folded block """

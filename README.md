@@ -49,6 +49,7 @@ Type `/` in the Oceanus prompt to see the full list. Use the arrow keys to pick 
 | `/continue` | Pick up a saved conversation in current directory. Press Delete, then `y`, to delete one. |
 | `/model` | Choose which model to use. |
 | `/reasoning` | Adjust how much the model thinks, if it supports that setting. |
+| `/thinking` | Make the model's thinking blocks start open, or folded again. Oceanus remembers your choice. |
 | `/permissions` | Choose when Oceanus asks before taking an action. |
 | `/skills` | Pick an installed skill to add to your prompt. |
 | `/image` | Generate a picture from your own words. The chat model never sees the request. |
