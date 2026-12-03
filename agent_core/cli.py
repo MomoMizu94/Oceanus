@@ -5,6 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from agent_core.loop import run_agent, DEFAULT_MAX_TURNS
+from agent_core.cli_stream import StreamPrinter
 from agent_core.permissions import PermissionMode, MODE_LABELS, permission_instructions
 from agent_core.model_client import DEFAULT_MODEL
 from agent_core.memory.recovery import (
@@ -189,7 +190,8 @@ def main() -> None:
     if has_interrupted_tools(conversation_history) or has_interrupted_tools(active_messages):
         print(RECOVERY_NOTICE)
 
-    # Reply
+    # Reply. The printer shows each reply as the model writes it.
+    printer = StreamPrinter()
     answer = run_agent(
         arguments.task,
         max_turns=arguments.max_turns,
@@ -199,7 +201,8 @@ def main() -> None:
         conversation_history=conversation_history,
         active_messages=active_messages,
         checkpoint_path=checkpoint_path,
-        on_progress=print,
+        on_progress=printer.report_progress,
+        on_model_stream=printer.on_model_stream,
         on_approval=approve_shell,
         on_file_approval=approve_file,
         on_tool_result=print_tool_result,
@@ -216,4 +219,4 @@ def main() -> None:
         workspace=workspace,
         skill_loader=skill_loader,
     )
-    print("Agent:", answer)
+    printer.print_answer(answer)
