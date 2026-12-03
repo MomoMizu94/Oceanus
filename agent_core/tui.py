@@ -625,18 +625,24 @@ class OceanusApp(App, inherit_bindings=False):
         self.streamed_reply = StreamedReply(expand_thinking=self.expand_thinking)
         self.mount_entry(self.streamed_reply)
 
-    def show_stream_pieces(self) -> None:
+    async def show_stream_pieces(self) -> None:
         """ Move waiting pieces onto the screen """
         pieces = self.stream_pieces.take()
-        if pieces and self.streamed_reply is not None:
-            self.streamed_reply.add_pieces(pieces)
+        reply = self.streamed_reply
+        if pieces and reply is not None:
+            await reply.add_pieces(pieces)
 
-    def end_streamed_reply(self, kept: bool) -> None:
+    async def end_streamed_reply(self, kept: bool) -> None:
         """ Show the last pieces, then keep only the thinking block """
-        self.show_stream_pieces()
-        if self.streamed_reply is not None:
-            self.streamed_reply.finish(kept)
-            self.streamed_reply = None
+        reply = self.streamed_reply
+        self.streamed_reply = None
+        pieces = self.stream_pieces.take()
+        if reply is None:
+            return
+        # The reply's lock makes these wait for an update the timer may have started
+        if pieces:
+            await reply.add_pieces(pieces)
+        await reply.finish(kept)
 
     def show_activity(self, message: str) -> None:
         self.query_one("#activity", Static).update(message)
@@ -896,7 +902,7 @@ class OceanusApp(App, inherit_bindings=False):
             failed = True
         # The loop always ends a reply, but an unexpected error must not leave one looking live
         if self.streamed_reply is not None:
-            self.end_streamed_reply(False)
+            self.call_later(self.end_streamed_reply, False)
         if failed or history is None:
             kind = "error"
         else:

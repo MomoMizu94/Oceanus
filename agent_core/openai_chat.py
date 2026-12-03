@@ -2,10 +2,13 @@
 
 # Oceanus already saves conversations in OpenAI's format, so messages are sent unchanged.
 # The official openai package reads OPENAI_API_KEY and OPENAI_BASE_URL from the environment.
+import os
+import time
+
 import httpx
 import openai
 
-from agent_core.cancellable_http import CancellableTransport, cancel_when
+from agent_core.cancellable_http import CancellableClient, cancel_when
 from agent_core.chat_reply import (
     ChatResponse, Choice, ModelConnectionError, ModelTimeoutError, ReplyMessage, ToolCall,
     ToolFunction, Usage,
@@ -48,8 +51,10 @@ def build_request(model: str, messages: list[dict], *, tools: list[dict] | None,
     return request
 
 
-class OpenAITransport(CancellableTransport):
-    """ A cancellable connection whose cancel error the openai package doesn't retry """
+class OpenAIHttpClient(CancellableClient, openai.DefaultHttpxClient):
+    """ The openai package's usual HTTP client, with connections that Esc can cut """
+
+    # DefaultHttpxClient gives the openai package's own timeouts and connection limits
 
     def cancelled_error(self, request: httpx.Request) -> Exception:
         # The openai package retries network errors after a pause of up to 8 seconds.
@@ -85,35 +90,57 @@ def send_request(request: dict, timeout_seconds: float | None, max_retries: int)
     return response.model_dump()
 
 
+def is_openai_server() -> bool:
+    """ Tell whether requests go to OpenAI's own server """
+    # OPENAI_BASE_URL can point at another server that speaks the same API
+    base_url = os.environ.get("OPENAI_BASE_URL") or ""
+    if not base_url:
+        return True
+    return httpx.URL(base_url).host == "api.openai.com"
+
+
 def open_chat_stream(request: dict, timeout_seconds: float | None, max_retries: int, should_cancel=None):
     """ Send a streaming chat request and yield each piece OpenAI sends, as a dictionary """
     # This is the only streaming function here that uses the network.
     # Tests replace it with a list of recorded pieces.
     # When should_cancel turns true, the connection is cut and InterruptedError is raised.
-    options = {"stream": True, "stream_options": {"include_usage": True}}
+    # timeout_seconds, when given, limits the whole request.
+    options = {"stream": True}
+    # include_usage adds a last piece with the token counts.
+    # Some other servers refuse fields they don't know, so only OpenAI gets it.
+    if is_openai_server():
+        options["stream_options"] = {"include_usage": True}
+    deadline = None
     if timeout_seconds is not None:
         options["timeout"] = timeout_seconds
-    transport = OpenAITransport()
+        deadline = time.monotonic() + timeout_seconds
+    http_client = OpenAIHttpClient()
     try:
-        # DefaultHttpxClient keeps the openai package's own timeouts and connection limits
-        with openai.DefaultHttpxClient(transport=transport) as http_client, cancel_when(should_cancel, transport):
+        with http_client, cancel_when(should_cancel, http_client, deadline):
             client = openai.OpenAI(max_retries=max_retries, http_client=http_client)
             with client.chat.completions.create(**request, **options) as stream:
                 for chunk in stream:
-                    if transport.cancelled:
+                    if http_client.cancelled:
                         break
                     yield chunk.model_dump()
     except openai.OpenAIError as error:
-        if transport.cancelled:
-            raise InterruptedError("The model request was cancelled") from None
+        if http_client.cancelled:
+            raise stopped_error(http_client, timeout_seconds) from None
         raise oceanus_error(error) from error
     except httpx.HTTPError as error:
         # A connection that breaks after the answer started arrives here
-        if transport.cancelled:
-            raise InterruptedError("The model request was cancelled") from None
+        if http_client.cancelled:
+            raise stopped_error(http_client, timeout_seconds) from None
         raise ModelConnectionError(f"Lost the connection to OpenAI: {error}") from error
-    if transport.cancelled:
-        raise InterruptedError("The model request was cancelled")
+    if http_client.cancelled:
+        raise stopped_error(http_client, timeout_seconds)
+
+
+def stopped_error(http_client: CancellableClient, timeout_seconds: float | None) -> Exception:
+    """ Return the error for a request that Esc or the time limit stopped """
+    if http_client.timed_out:
+        return ModelTimeoutError(f"OpenAI did not finish within {timeout_seconds:g} seconds")
+    return InterruptedError("The model request was cancelled")
 
 
 def add_tool_call_piece(calls_by_index: dict, piece: dict) -> None:

@@ -4,11 +4,13 @@
 # The answer text shows below it as it arrives.
 # When the reply ends, the text preview is removed. The usual message
 # for the reply is then written in its place, so finished replies look the same as before.
+import asyncio
 from threading import Lock
 
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Collapsible, Markdown, Static
+from textual.widgets.markdown import MarkdownStream
 
 from agent_core.conversation_links import conversation_markdown_parser
 
@@ -124,6 +126,10 @@ class StreamedReply(Vertical):
         self.expand_thinking = expand_thinking
         self.thinking: ThinkingBlock | None = None
         self.answer: Markdown | None = None
+        # Adds text to the preview in order, joining pieces when the screen is busy
+        self.answer_stream: MarkdownStream | None = None
+        # Adding pieces and finishing take turns, so neither starts while the other is halfway done
+        self.update_lock = asyncio.Lock()
         # A restored conversation shows its saved thinking as a finished block
         if saved_thinking:
             self.thinking = ThinkingBlock(saved_thinking, expanded=expand_thinking, live=False)
@@ -132,47 +138,53 @@ class StreamedReply(Vertical):
         if self.thinking is not None:
             yield self.thinking
 
-    def add_pieces(self, pieces: list[tuple[str, str]]) -> None:
+    async def add_pieces(self, pieces: list[tuple[str, str]]) -> None:
         """ Show the pieces collected since the last update """
-        new_text = ""
-        for kind, text in pieces:
-            if kind == "thinking":
-                self.add_thinking(text)
-            elif kind == "content":
-                new_text += text
-        if not new_text:
-            return
-        # The answer has started, so the thinking is complete
-        if self.thinking is not None:
-            self.thinking.finish(True)
-        if self.answer is None:
-            self.answer = Markdown(new_text, classes="answer-preview",
-                                   parser_factory=conversation_markdown_parser, open_links=False)
-            self.mount(self.answer)
-        else:
-            # append() parses only the new lines, so long answers stay quick
-            self.answer.append(new_text)
+        async with self.update_lock:
+            new_text = ""
+            for kind, text in pieces:
+                if kind == "thinking":
+                    await self.add_thinking(text)
+                elif kind == "content":
+                    new_text += text
+            if not new_text:
+                return
+            # The answer has started, so the thinking is complete
+            if self.thinking is not None:
+                self.thinking.finish(True)
+            if self.answer is None:
+                self.answer = Markdown("", classes="answer-preview",
+                                       parser_factory=conversation_markdown_parser, open_links=False)
+                # Wait until the preview is on screen.
+                # Text added before that would be wiped when the widget finishes mounting.
+                await self.mount(self.answer)
+                self.answer_stream = Markdown.get_stream(self.answer)
+            await self.answer_stream.write(new_text)
 
-    def add_thinking(self, text: str) -> None:
+    async def add_thinking(self, text: str) -> None:
         """ Add a piece of thinking, making the block when the first piece arrives """
         if self.thinking is None:
             self.thinking = ThinkingBlock(expanded=self.expand_thinking)
             # Thinking stays above the answer, even if the answer started first
             if self.answer is None:
-                self.mount(self.thinking)
+                await self.mount(self.thinking)
             else:
-                self.mount(self.thinking, before=self.answer)
+                await self.mount(self.thinking, before=self.answer)
         self.thinking.add(text)
 
-    def finish(self, kept: bool) -> None:
+    async def finish(self, kept: bool) -> None:
         """ Remove the answer preview and keep only the thinking block """
         # A kept answer is written again as a normal message right after this.
         # A discarded answer was cancelled, cut off or failed, and an error message explains why.
-        if self.answer is not None:
-            self.answer.remove()
-            self.answer = None
-        if self.thinking is None:
-            self.remove()
-            return
-        # This only changes the title when the reply ended while the model was still thinking
-        self.thinking.finish(kept)
+        async with self.update_lock:
+            if self.answer_stream is not None:
+                await self.answer_stream.stop()
+                self.answer_stream = None
+            if self.answer is not None:
+                await self.answer.remove()
+                self.answer = None
+            if self.thinking is None:
+                await self.remove()
+                return
+            # This only changes the title when the reply ended while the model was still thinking
+            self.thinking.finish(kept)

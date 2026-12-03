@@ -5,10 +5,11 @@
 # did, so Ollama gets the same requests as before.
 import json
 import os
+import time
 
 import httpx
 
-from agent_core.cancellable_http import CancellableTransport, cancel_when
+from agent_core.cancellable_http import CancellableClient, cancel_when
 from agent_core.chat_reply import (
     ChatResponse, Choice, ModelConnectionError, ModelTimeoutError, OllamaStatus, ReplyMessage,
     ToolCall, ToolFunction, Usage, new_tool_call_id,
@@ -164,10 +165,12 @@ def open_chat_stream(base_url: str, payload: dict, timeout_seconds: float, shoul
     # Tests replace it with a list of recorded lines.
     # Each line is one small JSON object, with a few words of thinking or text.
     # When should_cancel turns true, the connection is cut and InterruptedError is raised.
+    # timeout_seconds limits the whole request, like it does for a non-streamed one.
     timeout = httpx.Timeout(timeout_seconds, connect=min(CONNECT_TIMEOUT_SECONDS, timeout_seconds))
-    transport = CancellableTransport()
+    deadline = time.monotonic() + timeout_seconds
+    client = CancellableClient(timeout=timeout)
     try:
-        with httpx.Client(transport=transport, timeout=timeout) as client, cancel_when(should_cancel, transport):
+        with client, cancel_when(should_cancel, client, deadline):
             with client.stream("POST", f"{base_url}/api/chat", json=payload) as response:
                 if response.status_code >= 400:
                     response.read()
@@ -175,20 +178,27 @@ def open_chat_stream(base_url: str, payload: dict, timeout_seconds: float, shoul
                         f"Ollama returned HTTP {response.status_code}: {error_detail(response)}"
                     )
                 for line in response.iter_lines():
-                    if transport.cancelled:
+                    if client.cancelled:
                         break
                     if line.strip():
                         yield line
     except httpx.TimeoutException as error:
-        if transport.cancelled:
-            raise InterruptedError("The model request was cancelled") from None
+        if client.cancelled:
+            raise stopped_error(client, base_url, timeout_seconds) from None
         raise ModelTimeoutError(f"Ollama at {base_url} did not answer within {timeout_seconds:g} seconds") from error
     except httpx.HTTPError as error:
-        if transport.cancelled:
-            raise InterruptedError("The model request was cancelled") from None
+        if client.cancelled:
+            raise stopped_error(client, base_url, timeout_seconds) from None
         raise ModelConnectionError(f"Could not reach Ollama at {base_url}: {error}") from error
-    if transport.cancelled:
-        raise InterruptedError("The model request was cancelled")
+    if client.cancelled:
+        raise stopped_error(client, base_url, timeout_seconds)
+
+
+def stopped_error(client: CancellableClient, base_url: str, timeout_seconds: float) -> Exception:
+    """ Return the error for a request that Esc or the time limit stopped """
+    if client.timed_out:
+        return ModelTimeoutError(f"Ollama at {base_url} did not finish within {timeout_seconds:g} seconds")
+    return InterruptedError("The model request was cancelled")
 
 
 def read_stream(lines, on_delta=None) -> dict:
