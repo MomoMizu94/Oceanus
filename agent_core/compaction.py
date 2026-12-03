@@ -15,7 +15,8 @@ MAX_COMPACTION_SUMMARY_CHARS = 6000
 RESERVE_TOKENS = 4096
 
 # Results of these tools can be cleared from old exchanges.
-# Running them again is free, needs no approval and gives the current content.
+# Running them again needs no model call and gives the current content.
+# Reads outside the workspace ask for approval again, the same as the first time.
 CLEARABLE_TOOLS = frozenset({
     "read_file", "read_file_lines", "read_pdf", "list_directory", "search_files", "find_files",
 })

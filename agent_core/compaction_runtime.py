@@ -56,6 +56,8 @@ def compact_before_request(
         if should_cancel is not None and should_cancel():
             raise InterruptedError("Compaction cancelled!")
 
+    # A cleared copy that fits, kept in case summarizing fails
+    cleared_fallback = None
     try:
         check_cancelled()
         output_tokens = model_client.get_max_completion_tokens(model)
@@ -94,6 +96,8 @@ def compact_before_request(
                         "The full transcript is preserved."
                     )
                 return "cleared"
+            if cleared_fits:
+                cleared_fallback = (cleared_messages, cleared_count)
 
         # Otherwise summarize. The summary reads the results before clearing,
         # so it can keep facts from them that the model never wrote down.
@@ -130,6 +134,16 @@ def compact_before_request(
         if should_cancel is not None and should_cancel():
             raise InterruptedError("Compaction cancelled!") from error
         detail = str(error).rstrip(". ")
+        # The cleared copy fits, so the task can go on without the summary
+        if cleared_fallback is not None:
+            cleared_messages, cleared_count = cleared_fallback
+            active_messages[:] = cleared_messages
+            if on_progress is not None:
+                on_progress(
+                    f"Summarizing failed: {detail}. Cleared {cleared_count} old file and search "
+                    "results instead. The full transcript is preserved."
+                )
+            return "cleared"
         raise model_client.ModelResponseError(
             f"Stopped: automatic compaction could not prepare the next request. {detail}. "
             "The existing history was preserved. Start a shorter conversation or adjust the limits."
