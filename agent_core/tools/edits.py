@@ -12,8 +12,103 @@ from agent_core.guardrails import resolve_workspace_path
 MAX_DIFF_CHARS = 16_000
 MAX_EDIT_BYTES = 1_000_000
 
-def replace_once(original: str, old_text: str, new_text: str) -> str:
-    """ Replace one literal match. Preserve surrounding text """
+# How old_text matched the file
+EXACT_MATCH = "exact"
+TRAILING_SPACE_MATCH = "trailing spaces ignored"
+SHIFTED_INDENT_MATCH = "indentation shifted"
+# The edit result tells the model when its text didn't match exactly
+MATCH_NOTES = {
+    TRAILING_SPACE_MATCH: "old_text matched only with spaces at line ends ignored.",
+    SHIFTED_INDENT_MATCH: (
+        "old_text matched only with its indentation shifted, so new_text was shifted the same way."
+    ),
+}
+AMBIGUOUS_MESSAGE = "old_text matches more than once; include more surrounding text"
+
+
+def leading_space(line: str) -> str:
+    """ Return the spaces and tabs at the start of a line """
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+def window_matches(file_window: list[str], old_lines: list[str], file_indent: str, old_indent: str) -> bool:
+    """ Check whether file lines match old_text lines, ignoring spaces at line ends """
+    # Each old line must start with old_indent and each file line with file_indent.
+    # The rest of the two lines must then be equal.
+    # With both indents empty, this compares the lines with only their trailing spaces ignored.
+    for file_line, old_line in zip(file_window, old_lines):
+        file_text = file_line.rstrip()
+        old_text = old_line.rstrip()
+        # Blank lines match each other, whatever spaces they hold
+        if not file_text and not old_text:
+            continue
+        if not file_text.startswith(file_indent) or not old_text.startswith(old_indent):
+            return False
+        if file_text[len(file_indent):] != old_text[len(old_indent):]:
+            return False
+    return True
+
+def find_line_matches(original: str, old_text: str, *, allow_shifted_indent: bool) -> list[tuple[int, int, str, str]]:
+    """ Find whole-line matches of old_text that differ only in whitespace """
+    # Returns the start and end of each match in original, and the two indents that were swapped
+    file_lines = original.splitlines(keepends=True)
+    old_lines = old_text.splitlines()
+    if not old_lines:
+        return []
+    # Indentation is compared from the first line that holds text
+    first_text_line = None
+    for index, line in enumerate(old_lines):
+        if line.strip():
+            first_text_line = index
+            break
+    if first_text_line is None:
+        return []
+
+    # Where each file line starts, so a match can be cut out of the original text
+    line_starts = []
+    position = 0
+    for line in file_lines:
+        line_starts.append(position)
+        position += len(line)
+
+    matches = []
+    line_count = len(old_lines)
+    for first in range(len(file_lines) - line_count + 1):
+        window = file_lines[first:first + line_count]
+        if allow_shifted_indent:
+            file_indent = leading_space(window[first_text_line])
+            old_indent = leading_space(old_lines[first_text_line])
+        else:
+            file_indent = ""
+            old_indent = ""
+        if not window_matches(window, old_lines, file_indent, old_indent):
+            continue
+
+        start = line_starts[first]
+        last_line = window[-1]
+        end = line_starts[first + line_count - 1] + len(last_line)
+        # Without a line break at the end of old_text, the last line's break stays in the file
+        if not old_text.endswith(("\n", "\r")):
+            end -= len(last_line) - len(last_line.rstrip("\r\n"))
+        matches.append((start, end, file_indent, old_indent))
+    return matches
+
+def shift_indent(new_text: str, old_indent: str, file_indent: str) -> str:
+    """ Give new_text the file's indentation in place of old_text's """
+    shifted = []
+    for line in new_text.splitlines(keepends=True):
+        if not line.strip():
+            shifted.append(line)
+        elif line.startswith(old_indent):
+            shifted.append(file_indent + line[len(old_indent):])
+        else:
+            raise ValueError(
+                "old_text matched only with different indentation, and new_text has lines "
+                "indented less than old_text, so they can't be shifted; copy the file's exact indentation"
+            )
+    return "".join(shifted)
+
+def replace_once(original: str, old_text: str, new_text: str) -> tuple[str, str]:
+    """ Replace one match of old_text, and say how it matched """
     if not all(isinstance(value, str) for value in (original, old_text, new_text)):
         raise TypeError("original, old_text and new_text must all be strings")
 
@@ -25,17 +120,35 @@ def replace_once(original: str, old_text: str, new_text: str) -> str:
 
     # Find requested text
     start = original.find(old_text)
-    # If missing -> reject edit
-    if start == -1:
+    if start != -1:
+        # If another match, search for more surrounding text to determine which is the one that needed edits
+        if original.find(old_text, start + 1) != -1:
+            raise ValueError(AMBIGUOUS_MESSAGE)
+        end = start + len(old_text)
+        # Return og prefix, replacement and original suffix
+        return original[:start] + new_text + original[end:], EXACT_MATCH
+
+    # Local models often copy a block with different spaces at line ends, or with the wrong indentation.
+    # Try whole lines again, first ignoring spaces at line ends, then also allowing the whole block
+    # to sit at a different indentation. Each try still needs exactly one match.
+    match_mode = TRAILING_SPACE_MATCH
+    matches = find_line_matches(original, old_text, allow_shifted_indent=False)
+    if not matches:
+        match_mode = SHIFTED_INDENT_MATCH
+        matches = find_line_matches(original, old_text, allow_shifted_indent=True)
+    if not matches:
         raise ValueError("old_text was not found; read the current file before editing")
+    if len(matches) > 1:
+        raise ValueError(AMBIGUOUS_MESSAGE)
 
-    # If another match, search for more surrounding text to determine which is the one that needed edits
-    if original.find(old_text, start + 1) != -1:
-        raise ValueError("old_text matches more than once; include more surrounding text")
-
-    end = start + len(old_text)
-    # Return og prefix, replacement and original suffix
-    return original[:start] + new_text + original[end:]
+    start, end, file_indent, old_indent = matches[0]
+    replacement = new_text
+    if match_mode == SHIFTED_INDENT_MATCH:
+        replacement = shift_indent(new_text, old_indent, file_indent)
+    # A file with Windows line breaks keeps them, even when the model wrote plain ones
+    if "\r\n" in original[start:end] and "\r" not in replacement:
+        replacement = replacement.replace("\n", "\r\n")
+    return original[:start] + replacement + original[end:], match_mode
 
 def build_edit_preview(original: str, updated: str, *, max_chars: int = MAX_DIFF_CHARS) -> dict:
     """ Return bounded diff for display, without changing anything """
@@ -126,7 +239,10 @@ def prepare_edit(
     # Read original file through approval checks
     snapshot = read_edit_snapshot(path, workspace_root=workspace_root, on_file_approval=on_file_approval, on_sensitive_approval=on_sensitive_approval)
     # Replace the requested text in memory
-    updated = replace_once(snapshot["content"], old_text, new_text)
+    updated, match_mode = replace_once(snapshot["content"], old_text, new_text)
+    # A whitespace-tolerant match can leave the file as it was
+    if updated == snapshot["content"]:
+        raise ValueError("This edit wouldn't change the file")
 
     # Checks if within byte limit
     if "\x00" in updated:
@@ -144,7 +260,8 @@ def prepare_edit(
         "path": snapshot["path"],
         "original_sha256": snapshot["sha256"],
         "updated_content": updated,
-        "diff": preview["diff"]
+        "diff": preview["diff"],
+        "match_mode": match_mode,
     }
 
     requested = Path(path).expanduser()
@@ -300,7 +417,12 @@ def apply_edit(
         if temporary is not None:
             temporary.unlink(missing_ok=True)
 
-    return f"Edited {target}."
+    result = f"Edited {target}."
+    # Say when old_text matched only after ignoring whitespace, so the model can check the diff
+    match_note = MATCH_NOTES.get(proposal.get("match_mode"))
+    if match_note is not None:
+        result += " " + match_note
+    return result
 
 
 def edit_file(

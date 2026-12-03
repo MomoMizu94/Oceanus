@@ -236,6 +236,8 @@ TOOL_REGISTRY = {
         "structured_result": True,
         "description": (
             "Replace one exact, unique text match in an existing UTF-8 file. "
+            "Without an exact match, whole lines that differ only in trailing spaces or in "
+            "the block's indentation are accepted, and the result says so. "
             "Read the relevant text first. Prepares the complete diff for approval when the permission mode requires it. "
             "Rejects missing or ambiguous matches, stale contents, oversized files "
             "or diffs, and unsupported file metadata. External access requires "
