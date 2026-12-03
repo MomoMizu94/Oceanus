@@ -11,6 +11,18 @@ import tiktoken
 
 
 MAX_COMPACTION_SUMMARY_CHARS = 6000
+# Tokens kept free on top of the reply's own room, as a margin for counting errors
+RESERVE_TOKENS = 4096
+
+# Results of these tools can be cleared from old exchanges.
+# Running them again is free, needs no approval and gives the current content.
+CLEARABLE_TOOLS = frozenset({
+    "read_file", "read_file_lines", "read_pdf", "list_directory", "search_files", "find_files",
+})
+# Shorter results are kept, because the note that replaces them would save little
+MIN_CLEARED_CHARS = 1000
+# Every note starts with this, so a result is never cleared twice
+CLEARED_NOTE_START = "[Old result cleared to make room."
 
 # OpenAI's cl100k tokenizer, the same one LiteLLM used to count tokens for every model.
 # It isn't Qwen's own tokenizer, but it counted more tokens than Qwen in every recorded request.
@@ -39,7 +51,7 @@ Return only the summary, at most {MAX_COMPACTION_SUMMARY_CHARS} characters.
 """
 
 
-def should_compact(input_tokens: int, context_tokens: int, output_tokens: int, *, reserve_tokens: int = 4096) -> bool:
+def should_compact(input_tokens: int, context_tokens: int, output_tokens: int, *, reserve_tokens: int = RESERVE_TOKENS) -> bool:
     """ Decide whether next request needs a smaller conversation """
     if type(input_tokens) is not int or input_tokens < 0:
         raise ValueError("input_tokens must be a non-negative integer!")
@@ -245,6 +257,68 @@ def select_compaction_messages(messages: list[dict], *, keep_recent_groups: int 
 
     return {"to_summarize": to_summarize, "to_keep": to_keep}
 
+def read_call_path(arguments) -> str | None:
+    """ Return the path a tool call named, or None """
+    # Stored tool calls keep their arguments as JSON text, such as '{"path": "notes.txt"}'
+    if not isinstance(arguments, str):
+        return None
+    try:
+        parsed = json.loads(arguments)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    path = parsed.get("path")
+    if isinstance(path, str) and path.strip():
+        return path
+    return None
+
+def clear_group_results(group: list[dict]) -> int:
+    """ Replace the large file and search results in one exchange, and return how many changed """
+    # The first message of an exchange is the model's request, which names each tool call
+    calls_by_id = {}
+    for call in group[0].get("tool_calls") or []:
+        calls_by_id[call["id"]] = call
+
+    cleared_count = 0
+    for message in group[1:]:
+        content = message.get("content")
+        if not isinstance(content, str) or len(content) < MIN_CLEARED_CHARS:
+            continue
+        if content.startswith(CLEARED_NOTE_START):
+            continue
+        function = calls_by_id[message["tool_call_id"]].get("function") or {}
+        tool_name = function.get("name")
+        if tool_name not in CLEARABLE_TOOLS:
+            continue
+
+        path = read_call_path(function.get("arguments"))
+        place = f" for {path}" if path is not None else ""
+        message["content"] = (
+            f"{CLEARED_NOTE_START} {tool_name} returned {len(content):,} characters{place}. "
+            "Run the same call again if you need this content.]"
+        )
+        cleared_count += 1
+    return cleared_count
+
+def clear_old_tool_results(messages: list[dict], *, keep_recent_groups: int = 4) -> tuple[list[dict], int]:
+    """ Return a copy of the messages with old file and search results replaced by short notes """
+    # Only the model's working copy changes. The full history keeps every result.
+    # The newest exchanges stay whole, the same ones that summarizing keeps.
+    if type(keep_recent_groups) is not int or keep_recent_groups < 1:
+        raise ValueError("keep_recent_groups must be a positive integer!")
+
+    # Grouping returns copies, so the messages passed in stay as they are
+    groups = group_tool_exchanges(messages)
+    recent_start = max(0, len(groups) - keep_recent_groups)
+    cleared_messages = []
+    cleared_count = 0
+    for index, group in enumerate(groups):
+        if index < recent_start and group[0].get("tool_calls"):
+            cleared_count += clear_group_results(group)
+        cleared_messages.extend(group)
+    return cleared_messages, cleared_count
+
 def build_compaction_request(
         to_summarize: list[dict],
         *,
@@ -252,7 +326,7 @@ def build_compaction_request(
         model: str,
         context_tokens: int,
         output_tokens: int,
-        reserve_tokens: int = 4096
+        reserve_tokens: int = RESERVE_TOKENS
 ) -> list[dict]:
     """ Build a summary prompt and check its estimated input budget """
     if not isinstance(current_task, str):
@@ -305,7 +379,7 @@ def build_compacted_context(
         context_tokens: int,
         output_tokens: int,
         keep_recent_groups: int = 4,
-        reserve_tokens: int = 4096,
+        reserve_tokens: int = RESERVE_TOKENS,
         image_tokens_per_image: int | None = None,
 ) -> list[dict]:
     """ Build a smaller active context without changing the original history """

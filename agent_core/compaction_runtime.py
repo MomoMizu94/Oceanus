@@ -5,8 +5,10 @@ from agent_core import model_client
 from agent_core.model_profiles import get_model_profile
 from agent_core.compaction import (
     MAX_COMPACTION_SUMMARY_CHARS,
+    RESERVE_TOKENS,
     build_compaction_request,
     build_compacted_context,
+    clear_old_tool_results,
     estimate_request_tokens,
     select_compaction_messages,
     should_compact,
@@ -15,6 +17,10 @@ from agent_core.compaction import (
 
 COMPACTION_OUTPUT_TOKENS = 4096
 COMPACTION_TIMEOUT_SECONDS = 180
+# Clearing old results is enough when it brings the request down to this share of the input room.
+# Otherwise the next few results would fill it again, and each clearing makes Ollama read
+# the whole context again. Below this share, a good number of turns fit before the next one.
+CLEARING_TARGET_SHARE = 0.7
 
 
 def compact_before_request(
@@ -26,11 +32,15 @@ def compact_before_request(
     already_compacted: bool = False,
     should_cancel: Callable[[], bool] | None = None,
     on_progress: Callable[[str], None] | None = None,
-) -> bool:
-    """ Replace active context only after a complete, validated summary """
+) -> str | None:
+    """ Make room in the active context when the next request would nearly fill it """
+    # Returns "cleared" when old tool results were replaced by short notes,
+    # "summarized" when older exchanges were replaced by a summary, or None when nothing changed.
+    # Clearing comes first, because it needs no model call and keeps the conversation as it was.
+    # already_compacted means this task has already been summarized once.
     context_tokens = model_client.get_context_tokens(model)
     if context_tokens is None:
-        return False
+        return None
 
     image_reserve = None
     for message in active_messages:
@@ -39,7 +49,7 @@ def compact_before_request(
             # Without a measured number in the profile, the context can't be counted safely.
             image_reserve = get_model_profile(model)["image_token_reserve"]
             if image_reserve is None:
-                return False
+                return None
             break
 
     def check_cancelled() -> None:
@@ -58,7 +68,35 @@ def compact_before_request(
         except model_client.RequestBudgetExceededError:
             needs_compaction = True
         if not needs_compaction:
-            return False
+            return None
+
+        # First, replace old file and search results with short notes
+        cleared_messages, cleared_count = clear_old_tool_results(active_messages)
+        if cleared_count:
+            cleared_tokens = estimate_request_tokens(
+                cleared_messages, tools, model=model, image_tokens_per_image=image_reserve,
+            )
+            input_room = context_tokens - output_tokens - RESERVE_TOKENS
+            cleared_fits = not should_compact(cleared_tokens, context_tokens, output_tokens)
+            try:
+                model_client.check_request_budget(cleared_messages, tools)
+            except model_client.RequestBudgetExceededError:
+                cleared_fits = False
+            # Use the cleared context when it leaves plenty of room.
+            # After this task's one summary, any room at all will do.
+            plenty_of_room = cleared_tokens <= input_room * CLEARING_TARGET_SHARE
+            if cleared_fits and (plenty_of_room or already_compacted):
+                check_cancelled()
+                active_messages[:] = cleared_messages
+                if on_progress is not None:
+                    on_progress(
+                        f"Cleared {cleared_count} old file and search results to make room. "
+                        "The full transcript is preserved."
+                    )
+                return "cleared"
+
+        # Otherwise summarize. The summary reads the results before clearing,
+        # so it can keep facts from them that the model never wrote down.
         if already_compacted:
             raise ValueError("The context filled again after this task's one compaction attempt")
 
@@ -104,7 +142,7 @@ def compact_before_request(
             f"Conversation compacted: {previous_count} active messages reduced to {len(candidate)}. "
             "The full transcript is preserved."
         )
-    return True
+    return "summarized"
 
 
 def generate_compaction_summary(

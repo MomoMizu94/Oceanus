@@ -299,7 +299,8 @@ def run_agent(
             if skill_name in skill_loader.skills:
                 skill_loader.activate(skill_name)
 
-    compacted_this_task = False
+    # Each task may summarize its history once. Clearing old tool results doesn't count.
+    summarized_this_task = False
     recovery_attempts = 0
     recovery_pending = False
     careful_recovery = False
@@ -340,14 +341,17 @@ def run_agent(
             elif careful_recovery:
                 request_messages = build_recovery_request(request_messages, guidance=RECOVERY_STEP_GUIDANCE)
             # Every previous tool batch is complete before reaching this boundary
-            compacted = compact_before_request(
+            # It returns "cleared", "summarized" or None when nothing changed
+            room_made = compact_before_request(
                 request_messages, request_schemas, model=model, reasoning=request_reasoning,
-                already_compacted=compacted_this_task,
+                already_compacted=summarized_this_task,
                 should_cancel=cancel_requested, on_progress=report_progress,
             )
-            compacted_this_task = compacted_this_task or compacted
+            if room_made == "summarized":
+                summarized_this_task = True
+            compacted = room_made is not None
             if compacted and request_messages is not active_messages:
-                # Save the summary without temporary recovery or turn-budget instructions
+                # Save the smaller context without temporary recovery or turn-budget instructions
                 retained_messages = deepcopy(request_messages)
                 if active_messages and active_messages[0].get("role") == "system":
                     retained_messages[0] = deepcopy(active_messages[0])
