@@ -1,10 +1,12 @@
 # Accept a coding task, load the coding agent settings, and display its progress
 import argparse
 import os
+import sys
 from importlib.resources import files
 from pathlib import Path
 
 from agent_core.loop import run_agent, DEFAULT_MAX_TURNS
+from agent_core.chat_reply import ModelConnectionError
 from agent_core.cli_stream import StreamPrinter
 from agent_core.permissions import PermissionMode, MODE_LABELS, permission_instructions
 from agent_core.model_client import DEFAULT_MODEL
@@ -192,31 +194,54 @@ def main() -> None:
 
     # Reply. The printer shows each reply as the model writes it.
     printer = StreamPrinter()
-    answer = run_agent(
-        arguments.task,
-        max_turns=arguments.max_turns,
-        permission_mode=permission_mode,
-        system_prompt=coding_prompt,
-        model=arguments.model,
-        conversation_history=conversation_history,
-        active_messages=active_messages,
-        checkpoint_path=checkpoint_path,
-        on_progress=printer.report_progress,
-        on_model_stream=printer.on_model_stream,
-        on_approval=approve_shell,
-        on_file_approval=approve_file,
-        on_tool_result=print_tool_result,
-        allowed_tools=allowed_tools,
-        on_tool_status=print_tool_status,
-        on_search_approval=approve_search,
-        on_edit_approval=approve_edit,
-        on_sensitive_approval=approve_sensitive_access,
-        on_discovery_approval=approve_discovery,
-        on_web_approval=approve_web_search,
-        on_fetch_approval=approve_page_fetch,
-        on_render_approval=approve_page_render,
-        on_pdf_fetch_approval=approve_pdf_fetch,
-        workspace=workspace,
-        skill_loader=skill_loader,
-    )
+    try:
+        answer = run_agent(
+            arguments.task,
+            max_turns=arguments.max_turns,
+            permission_mode=permission_mode,
+            system_prompt=coding_prompt,
+            model=arguments.model,
+            conversation_history=conversation_history,
+            active_messages=active_messages,
+            checkpoint_path=checkpoint_path,
+            on_progress=printer.report_progress,
+            on_model_stream=printer.on_model_stream,
+            on_approval=approve_shell,
+            on_file_approval=approve_file,
+            on_tool_result=print_tool_result,
+            allowed_tools=allowed_tools,
+            on_tool_status=print_tool_status,
+            on_search_approval=approve_search,
+            on_edit_approval=approve_edit,
+            on_sensitive_approval=approve_sensitive_access,
+            on_discovery_approval=approve_discovery,
+            on_web_approval=approve_web_search,
+            on_fetch_approval=approve_page_fetch,
+            on_render_approval=approve_page_render,
+            on_pdf_fetch_approval=approve_pdf_fetch,
+            workspace=workspace,
+            skill_loader=skill_loader,
+        )
+    # A model that can't be reached, or Ctrl+C, ends the run with a short message instead of a traceback
+    except ModelConnectionError as error:
+        printer.close_counter("Thinking stopped")
+        print(f"Error: {error}", file=sys.stderr)
+        print_resume_hint(checkpoint_path)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        printer.close_counter("Thinking stopped")
+        print("\nStopped.", file=sys.stderr)
+        print_resume_hint(checkpoint_path)
+        # 130 is the usual exit code for a program stopped with Ctrl+C
+        sys.exit(130)
     printer.print_answer(answer)
+
+
+def print_resume_hint(checkpoint_path: Path) -> None:
+    """ Tell the user how to continue a run that stopped early """
+    # The loop saves each message before it calls the model.
+    # Ctrl+C can still come before the first save, and then there's nothing to resume.
+    if not Path(checkpoint_path).exists():
+        return
+    print(f"Saved progress: {checkpoint_path}", file=sys.stderr)
+    print("To continue, run the same command with --resume and that path.", file=sys.stderr)
