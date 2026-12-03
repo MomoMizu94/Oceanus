@@ -87,3 +87,34 @@ def ollama_supports_images(model_name: str) -> bool:
             raise ValueError("Invalid Ollama capability!")
 
     return "vision" in capabilities
+
+
+def ollama_model_size(model_name: str) -> int | None:
+    """ Return the size of a model's files in bytes, or None when Ollama doesn't list it """
+    with urlopen(f"{ollama_base_url()}/api/tags", timeout=3) as response:
+        payload = json.load(response)
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        raise ValueError("Invalid Ollama model list")
+    for model in models:
+        if isinstance(model, dict) and model.get("name") == model_name:
+            size = model.get("size")
+            if type(size) is int and size > 0:
+                return size
+    return None
+
+
+def ollama_loaded_graphics_memory() -> int:
+    """ Return the graphics memory, in bytes, that Ollama's loaded models hold right now """
+    # Ollama unloads these when another model needs the room, so that memory counts as free
+    with urlopen(f"{ollama_base_url()}/api/ps", timeout=3) as response:
+        payload = json.load(response)
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        raise ValueError("Invalid list of loaded Ollama models")
+    total = 0
+    for model in models:
+        size = model.get("size_vram") if isinstance(model, dict) else None
+        if type(size) is int and size > 0:
+            total += size
+    return total

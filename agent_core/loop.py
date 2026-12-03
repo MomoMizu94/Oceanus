@@ -6,7 +6,7 @@ from pathlib import Path
 from copy import deepcopy
 
 from agent_core.model_client import (
-    call_model, DEFAULT_MODEL, QWEN_Q4_MODEL, ModelResponseError, ModelOutputTruncatedError,
+    call_model, DEFAULT_MODEL, ModelResponseError, ModelOutputTruncatedError,
 )
 from agent_core.tools.registry import (
     check_tool_arguments, get_tool_function, get_tool_runtime, get_tool_schemas,
@@ -17,6 +17,7 @@ from agent_core.skills import SkillLoader, previously_loaded_skills
 from agent_core.tools.reddit import RedditLookupScope
 from agent_core.shell_sandbox import ShellSandboxError
 from agent_core.compaction_runtime import compact_before_request
+from agent_core.model_profiles import get_model_profile
 from agent_core.turn_budget import build_turn_budget_request, remove_runtime_notes
 from agent_core.tool_progress import describe_tool_outcome
 from agent_core.output_recovery import (
@@ -301,7 +302,7 @@ def run_agent(
     compacted_this_task = False
     recovery_attempts = 0
     recovery_pending = False
-    recovering_qwen = False
+    careful_recovery = False
     request_reasoning = reasoning
     recent_outcomes: deque[str] = deque(maxlen=PROGRESS_AFTER_TOOL_CALLS)
     first_edit_turn = None
@@ -319,7 +320,7 @@ def run_agent(
         try:
             progress_due = len(recent_outcomes) == PROGRESS_AFTER_TOOL_CALLS
             context = active_messages
-            if recovering_qwen:
+            if careful_recovery:
                 context = qwen_recovery_context(active_messages)
             request_messages = build_turn_budget_request(
                 context, turn, max_turns, progress_due=progress_due,
@@ -328,7 +329,7 @@ def run_agent(
             # If the model loaded a skill in its last turn, the skill's tools appear from now on
             request_tools = current_tools()
             request_schemas = get_tool_schemas(request_tools)
-            final_recovery_turn = recovering_qwen and turn == max_turns
+            final_recovery_turn = careful_recovery and turn == max_turns
             if final_recovery_turn:
                 request_tools = set()
                 request_schemas = []
@@ -336,7 +337,7 @@ def run_agent(
                 request_messages.append({"role": "system", "content": RECOVERY_FINAL_GUIDANCE})
             elif recovery_pending:
                 request_messages = build_recovery_request(request_messages)
-            elif recovering_qwen:
+            elif careful_recovery:
                 request_messages = build_recovery_request(request_messages, guidance=RECOVERY_STEP_GUIDANCE)
             # Every previous tool batch is complete before reaching this boundary
             compacted = compact_before_request(
@@ -389,8 +390,9 @@ def run_agent(
             recovery_attempts += 1
             recovery_pending = True
             retry_notice = "The retry uses the next model turn."
-            recovering_qwen = model == QWEN_Q4_MODEL
-            if recovering_qwen and reasoning is None:
+            # Some models, such as Qwen, need a stricter retry to fit within the output limit
+            careful_recovery = get_model_profile(model)["careful_output_recovery"]
+            if careful_recovery and reasoning is None:
                 request_reasoning = False
                 retry_notice += " Turning off model thinking for the rest of this task."
             report_progress(

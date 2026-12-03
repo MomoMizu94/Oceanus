@@ -37,8 +37,19 @@ class ReasoningSelector(Select):
         self.model = model
         self.revision += 1
         self.modes = {"auto": None}
-        preferred = default_reasoning(model)
-        label = "default" if preferred is None else f"{preferred} (default)"
+        try:
+            preferred = default_reasoning(model)
+        except (OSError, ValueError):
+            # A broken profiles file is reported when the task starts. Here the label just stays plain.
+            preferred = None
+        if preferred is None:
+            label = "default"
+        elif preferred is True:
+            label = "on (default)"
+        elif preferred is False:
+            label = "off (default)"
+        else:
+            label = f"{preferred} (default)"
         self.set_options([(f"Reasoning: {label}", "auto")])
         self.value = "auto"
         self.disabled = True

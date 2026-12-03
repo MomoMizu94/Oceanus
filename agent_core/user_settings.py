@@ -60,21 +60,25 @@ def save_setting(name: str, value) -> None:
         raise ValueError(f"{name} must be {type(DEFAULTS[name]).__name__}")
 
     path = settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
         saved = read_saved_file(path)
     except ValueError:
         # Replace a broken file instead of refusing to save
         saved = {}
     saved[name] = value
-    text = json.dumps(saved, indent=2) + "\n"
+    write_json_file(path, saved)
 
+
+def write_json_file(path: Path, data: dict) -> None:
+    """ Save data as JSON without ever leaving a half-written file """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(data, indent=2) + "\n"
     # Write a temporary file first, then swap it in.
     # A crash halfway through then leaves the old file whole.
     temporary_path = None
     try:
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                prefix=".settings-", delete=False) as temporary:
+                                prefix=f".{path.stem}-", delete=False) as temporary:
             temporary_path = Path(temporary.name)
             temporary.write(text)
         temporary_path.replace(path)

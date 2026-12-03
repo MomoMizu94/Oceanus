@@ -10,6 +10,7 @@ from agent_core import ollama_chat, openai_chat
 from agent_core.tools.registry import get_tool_schemas
 from agent_core.image_attachments import build_user_content, MAX_IMAGES_PER_MESSAGE
 from agent_core.model_discovery import ollama_supports_images
+from agent_core.model_profiles import get_model_profile
 
 
 def completion(*, model: str, messages: list[dict], tools: list[dict] | None = None, **options):
@@ -32,11 +33,10 @@ def supports_vision(*, model: str) -> bool:
 
 
 DEFAULT_MODEL = "openai/gpt-4.1"
+# The local model Oceanus was tuned on. Its settings live in model_profiles.py.
 QWEN_Q4_MODEL = "ollama_chat/qwen3.8:27b-q4_K_M"
+# The output limit for a model whose profile doesn't set one
 DEFAULT_MAX_COMPLETION_TOKENS = 4096
-# Q4 needs room for reasoning and generated code in the same response
-QWEN_Q4_MAX_COMPLETION_TOKENS = 16_384
-QWEN_Q4_CONTEXT_TOKENS = 98_304
 # Limits for the entire conversation sent in one request
 MAX_REQUEST_IMAGES = 8
 MAX_REQUEST_IMAGE_CHARS = 48 * 1024 * 1024
@@ -61,10 +61,9 @@ class RequestBudgetExceededError(ModelResponseError):
     """ Next request exceeds Oceanus' configured input-size budget """
 
 
-def default_reasoning(model: str) -> str | None:
-    if model == QWEN_Q4_MODEL:
-        return "medium"
-    return None
+def default_reasoning(model: str) -> str | bool | None:
+    """ Return the thinking level a model uses when the user doesn't pick one """
+    return get_model_profile(model)["default_reasoning"]
 
 
 def get_max_request_chars() -> int:
@@ -186,9 +185,10 @@ def prepare_model_messages(conversation_history: list[dict], tools, *, attachmen
 
 def get_max_completion_tokens(model: str = DEFAULT_MODEL) -> int:
     """ Read and validate output-token limit for one model request """
-    default_limit = DEFAULT_MAX_COMPLETION_TOKENS
-    if model == QWEN_Q4_MODEL:
-        default_limit = QWEN_Q4_MAX_COMPLETION_TOKENS
+    # OCEANUS_MAX_COMPLETION_TOKENS wins over the profile
+    default_limit = get_model_profile(model)["output_tokens"]
+    if default_limit is None:
+        default_limit = DEFAULT_MAX_COMPLETION_TOKENS
     raw_value = os.environ.get(
         "OCEANUS_MAX_COMPLETION_TOKENS",
         str(default_limit)
@@ -210,11 +210,10 @@ def get_context_tokens(model: str) -> int | None:
     if not model.startswith("ollama_chat/"):
         return None
 
+    # OCEANUS_OLLAMA_NUM_CTX wins over the profile
     raw_value = os.environ.get("OCEANUS_OLLAMA_NUM_CTX")
     if raw_value is None:
-        if model == QWEN_Q4_MODEL:
-            return QWEN_Q4_CONTEXT_TOKENS
-        return None
+        return get_model_profile(model)["context_tokens"]
 
     error_message = "OCEANUS_OLLAMA_NUM_CTX must be a positive integer"
     try:

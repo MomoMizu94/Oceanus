@@ -61,6 +61,8 @@ Type `/` in the Oceanus prompt to see the full list. Use the arrow keys to pick 
 
 For conventions Oceanus should follow on every task in a project, put an `AGENTS.md` in that project's root. For a workflow you want to invoke by name, put a `SKILL.md` under `~/.oceanus/skills/<name>/` with a name and description in its YAML frontmatter. Type `$` in the prompt to see your installed skills.
 
+The first time you use a local model, Oceanus writes a profile for it in `~/.oceanus/model-profiles.json`. The profile holds the context size, the most tokens one reply may use, and a few other settings. For a new model, Oceanus estimates the context size from the free graphics memory, so check the file after the first run and change the numbers if the model runs too slowly or runs out of room. When `OCEANUS_OLLAMA_NUM_CTX` or `OCEANUS_MAX_COMPLETION_TOKENS` is set, it wins over the profile.
+
 Web search uses Tavily and reads `TAVILY_API_KEY` from the environment. It's optional for coding tasks.
 
 ## Local images

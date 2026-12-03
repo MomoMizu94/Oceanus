@@ -10,6 +10,7 @@ from agent_core.chat_reply import ModelConnectionError
 from agent_core.cli_stream import StreamPrinter
 from agent_core.permissions import PermissionMode, MODE_LABELS, permission_instructions
 from agent_core.model_client import DEFAULT_MODEL
+from agent_core.model_profiles import ensure_model_profile, get_model_profile
 from agent_core.memory.recovery import (
     RECOVERY_NOTICE, has_interrupted_tools, load_recovery_session, new_session_path,
 )
@@ -115,6 +116,11 @@ def main() -> None:
         parser.error("Task must not be empty!")
     if not arguments.model.strip():
         parser.error("--model must not be empty!")
+    # Check the model's profile now, so a broken profiles file stops the run before any work
+    try:
+        get_model_profile(arguments.model)
+    except (OSError, ValueError) as error:
+        parser.error(f"Couldn't read the model profiles: {error}")
     if arguments.max_turns < 1:
         parser.error("--max-turns must be at least 1!")
 
@@ -180,6 +186,13 @@ def main() -> None:
     print("Model: ", arguments.model)
     print("Permissions:", MODE_LABELS[permission_mode])
     for notice in skill_notices:
+        print(notice)
+    # The first task with a new local model writes its profile
+    try:
+        profile_notices = ensure_model_profile(arguments.model)
+    except (OSError, ValueError) as error:
+        parser.error(f"Couldn't save the model profile: {error}")
+    for notice in profile_notices:
         print(notice)
 
     if arguments.save is not None:

@@ -2,6 +2,7 @@ from collections.abc import Callable
 
 
 from agent_core import model_client
+from agent_core.model_profiles import get_model_profile
 from agent_core.compaction import (
     MAX_COMPACTION_SUMMARY_CHARS,
     build_compaction_request,
@@ -14,8 +15,6 @@ from agent_core.compaction import (
 
 COMPACTION_OUTPUT_TOKENS = 4096
 COMPACTION_TIMEOUT_SECONDS = 180
-# Reserve Qwen's standard maximum image budget plus room for image markers
-QWEN_IMAGE_TOKEN_RESERVE = 16_896
 
 
 def compact_before_request(
@@ -36,10 +35,11 @@ def compact_before_request(
     image_reserve = None
     for message in active_messages:
         if message.get("attachments"):
-            if model != model_client.QWEN_Q4_MODEL:
-                # Other vision models need their own accounting policy
+            # How many tokens each image takes depends on the model's image reader.
+            # Without a measured number in the profile, the context can't be counted safely.
+            image_reserve = get_model_profile(model)["image_token_reserve"]
+            if image_reserve is None:
                 return False
-            image_reserve = QWEN_IMAGE_TOKEN_RESERVE
             break
 
     def check_cancelled() -> None:

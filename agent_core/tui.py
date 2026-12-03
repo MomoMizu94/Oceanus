@@ -30,7 +30,8 @@ from agent_core.shell_sandbox import validate_workspace_root
 from agent_core.workspace_screen import WorkspaceScreen
 from agent_core.session_picker import SessionPicker
 from agent_core.slash_commands import COMMANDS, CommandMenu
-from agent_core.model_client import DEFAULT_MODEL, QWEN_Q4_MODEL
+from agent_core.model_client import DEFAULT_MODEL
+from agent_core.model_profiles import ensure_model_profile, preferred_startup_model
 from agent_core.model_discovery import list_ollama_models
 from agent_core.edit_approval_screen import EditApprovalScreen
 from agent_core.sensitive_approval_screen import SensitiveApprovalScreen
@@ -257,12 +258,18 @@ class OceanusApp(App, inherit_bindings=False):
             ]
         )
 
-        available = {value for _, value in local_options}
-        self.model = local_options[0][1] if local_options else DEFAULT_MODEL
-        for preferred in (QWEN_Q4_MODEL, "ollama_chat/qwen2.5:7b"):
-            if preferred in available:
-                self.model = preferred
-                break
+        local_models = [value for _, value in local_options]
+        self.model = local_models[0] if local_models else DEFAULT_MODEL
+        try:
+            preferred = preferred_startup_model(local_models)
+        except (OSError, ValueError) as error:
+            # A broken profiles file is reported, and the app still starts
+            preferred = None
+            self.notify(f"Couldn't read the model profiles: {error}", severity="warning")
+        if preferred is not None:
+            self.model = preferred
+        elif "ollama_chat/qwen2.5:7b" in local_models:
+            self.model = "ollama_chat/qwen2.5:7b"
 
         selector.value = self.model
         self.query_one(ReasoningSelector).set_model(self.model)
@@ -830,6 +837,9 @@ class OceanusApp(App, inherit_bindings=False):
                     skill_notices.append(warning)
             coding_prompt += permission_instructions(permission_mode)
             for notice in skill_notices:
+                self.report_progress(notice)
+            # The first task with a new local model writes its profile
+            for notice in ensure_model_profile(model):
                 self.report_progress(notice)
             # The initial checkpoint includes every queued message, in submission order
             if earlier_submissions:
