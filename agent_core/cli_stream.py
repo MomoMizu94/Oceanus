@@ -3,11 +3,19 @@
 # The command-line version prints each reply as it arrives.
 # Printed text can't be taken back, so the printer remembers the reply it printed.
 # When the same text comes back later as a progress line or as the final answer, it isn't printed twice.
+import os
 import sys
 
 
 # Moves the cursor to the start of the line and clears it, so the token counter can be redrawn
 CLEAR_LINE = "\r\x1b[K"
+
+
+def tokens_label(count: int) -> str:
+    """ Return "1 token" or "N tokens" """
+    if count == 1:
+        return "1 token"
+    return f"{count:,} tokens"
 
 
 class StreamPrinter:
@@ -19,8 +27,9 @@ class StreamPrinter:
         self.output = output
         # The live counter rewrites its own line, which only works in a real terminal.
         # When the output goes to a file or another program, thinking isn't shown.
+        # TERM=dumb marks a terminal that can't move the cursor, such as an Emacs shell.
         if show_counter is None:
-            show_counter = output.isatty()
+            show_counter = output.isatty() and os.environ.get("TERM") != "dumb"
         self.show_counter = show_counter
         self.thinking_tokens = 0
         self.counter_shown = False
@@ -53,9 +62,11 @@ class StreamPrinter:
         """ Count one piece of thinking and redraw the counter """
         # Ollama sends about one token per piece, so counting pieces gives the token count
         self.thinking_tokens += 1
-        if self.show_counter:
-            self.write(f"{CLEAR_LINE}Thinking… {self.thinking_tokens:,} tokens")
-            self.counter_shown = True
+        # Once the answer is printing, redrawing the counter would wipe out the answer's line
+        if self.reply_started or not self.show_counter:
+            return
+        self.write(f"{CLEAR_LINE}Thinking… {tokens_label(self.thinking_tokens)}")
+        self.counter_shown = True
 
     def add_content(self, text: str) -> None:
         """ Print one piece of the answer """
@@ -90,7 +101,7 @@ class StreamPrinter:
         """ Replace the live counter with its final line """
         if not self.counter_shown:
             return
-        self.write(f"{CLEAR_LINE}{label} · {self.thinking_tokens:,} tokens\n")
+        self.write(f"{CLEAR_LINE}{label} · {tokens_label(self.thinking_tokens)}\n")
         self.counter_shown = False
 
     def was_printed(self, text: str) -> bool:

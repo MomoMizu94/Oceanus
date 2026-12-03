@@ -35,6 +35,13 @@ class PieceBuffer:
         return pieces
 
 
+def tokens_label(count: int) -> str:
+    """ Return "1 token" or "N tokens" """
+    if count == 1:
+        return "1 token"
+    return f"{count:,} tokens"
+
+
 class ThinkingBlock(Collapsible):
     """ The model's thinking, folded under a short title """
 
@@ -63,11 +70,11 @@ class ThinkingBlock(Collapsible):
     def current_title(self) -> str:
         """ Return the title for the block's current state """
         if self.live:
-            return f"Thinking… {self.tokens:,} tokens"
+            return f"Thinking… {tokens_label(self.tokens)}"
         if self.tokens == 0:
             # A thinking block restored from a saved conversation has no count
             return "Thought"
-        return f"Thought · {self.tokens:,} tokens"
+        return f"Thought · {tokens_label(self.tokens)}"
 
     def add(self, text: str) -> None:
         """ Add one piece of thinking and count it """
@@ -87,7 +94,7 @@ class ThinkingBlock(Collapsible):
         if completed:
             self.title = self.current_title()
         else:
-            self.title = f"Thinking stopped · {self.tokens:,} tokens"
+            self.title = f"Thinking stopped · {tokens_label(self.tokens)}"
 
     def watch_collapsed(self, collapsed: bool) -> None:
         # Opening the block draws the thinking written so far
