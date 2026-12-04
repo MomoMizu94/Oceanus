@@ -10,9 +10,10 @@ from agent_core.model_client import (
 )
 from agent_core.tools.registry import (
     check_tool_arguments, get_tool_function, get_tool_runtime, get_tool_schemas,
-    has_structured_result, TOOL_REGISTRY,
+    has_structured_result, OPT_IN_TOOLS, TOOL_REGISTRY,
 )
 from agent_core.tools.context import ToolContext, build_tool_arguments
+from agent_core.tools.explore import EXPLORE_MAX_TURNS, EXPLORE_TOOLS, load_explore_prompt
 from agent_core.skills import SkillLoader, previously_loaded_skills
 from agent_core.tools.reddit import RedditLookupScope
 from agent_core.shell_sandbox import ShellSandboxError
@@ -164,8 +165,11 @@ def run_agent(
 
     # Tool selection for a task
     registered_tools = set(TOOL_REGISTRY)
-    # Fixed copy for a run
-    permitted_tools = frozenset(registered_tools if allowed_tools is None else allowed_tools)
+    # Fixed copy for a run. Opt-in tools are offered only when allowed_tools names them.
+    if allowed_tools is None:
+        permitted_tools = frozenset(registered_tools - OPT_IN_TOOLS)
+    else:
+        permitted_tools = frozenset(allowed_tools)
 
     unknown_tools = permitted_tools - registered_tools
     if unknown_tools:
@@ -268,6 +272,40 @@ def run_agent(
         current_prompts.append(message["content"])
     reddit_scope = RedditLookupScope(current_prompts)
 
+    def run_explorer(question: str) -> str:
+        """ Answer a question with a separate task that can only read """
+        # The helper starts with an empty history, so its reads never fill this task's context.
+        # It uses this task's model, permission mode and approvals, and Esc stops it too.
+        explorer_history: list[dict] = []
+
+        def report_explorer_progress(message: str) -> None:
+            report_progress(f"Explorer: {message}")
+
+        report = run_agent(
+            question,
+            max_turns=EXPLORE_MAX_TURNS,
+            system_prompt=load_explore_prompt(),
+            model=model,
+            conversation_history=explorer_history,
+            on_progress=report_explorer_progress,
+            should_cancel=should_cancel,
+            on_file_approval=on_file_approval,
+            allowed_tools=set(EXPLORE_TOOLS),
+            on_search_approval=on_search_approval,
+            on_sensitive_approval=on_sensitive_approval,
+            on_discovery_approval=on_discovery_approval,
+            reasoning=reasoning,
+            permission_mode=permission_mode,
+            workspace=workspace_root,
+        )
+        # A finished helper ends with its own reply. Anything else means it stopped early,
+        # for example at its turn limit, and the text is the reason rather than a report.
+        last_message = explorer_history[-1]
+        finished = last_message.get("role") == "assistant" and not last_message.get("tool_calls")
+        if not finished:
+            raise ValueError(f"The explorer stopped before its report. {report}")
+        return report
+
     # Each tool gets only the values from this list that it asks for in the tool list (registry.py)
     tool_context = ToolContext(
         workspace_root=workspace_root,
@@ -289,6 +327,7 @@ def run_agent(
         reddit_scope=reddit_scope,
         skill_loader=skill_loader,
         image_profile=image_profile,
+        run_explorer=run_explorer,
         # current_prompts is newest first, so reverse it to keep the order the user wrote in
         user_request="\n\n".join(reversed(current_prompts)),
     )

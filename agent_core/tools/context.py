@@ -36,6 +36,8 @@ class ToolContext:
     user_request: str = ""
     # The image profile picked in the terminal app's switcher. Empty uses the configuration file's profile.
     image_profile: str = ""
+    # Runs the explore tool's read-only helper and returns its report
+    run_explorer: Callable[[str], str] | None = None
 
 
 def build_tool_arguments(model_arguments: object, runtime: dict[str, str], context: ToolContext) -> dict:

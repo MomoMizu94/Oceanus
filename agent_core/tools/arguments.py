@@ -103,6 +103,13 @@ class LoadSkillArguments(ToolArguments):
     name: str = Field(description="Skill name from the list of available skills.")
 
 
+class ExploreArguments(ToolArguments):
+    question: str = Field(
+        min_length=1, max_length=2000,
+        description="One specific question about the workspace's files, with any names or paths you already know.",
+    )
+
+
 # PDFs
 
 class ReadPdfArguments(ToolArguments):

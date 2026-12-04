@@ -23,9 +23,10 @@ from agent_core.tools.web_pdf import fetch_pdf
 from agent_core.tools.csv import profile_csv, analyze_csv, export_csv_report, export_csv_chart, lookup_csv_records
 from agent_core.tools.image_generation import generate_image
 from agent_core.tools.skill_loading import load_skill
+from agent_core.tools.explore import explore
 from agent_core.report_limits import MAX_MARKDOWN_CHARS
 from agent_core.tools.arguments import (
-    AnalyzeCsvArguments, EditFileArguments, ExportCanvasArguments, ExportCsvChartArguments,
+    AnalyzeCsvArguments, EditFileArguments, ExploreArguments, ExportCanvasArguments, ExportCsvChartArguments,
     ExportCsvReportArguments, ExportPdfArguments, FetchPageArguments, FetchPdfArguments,
     FindFilesArguments, GenerateImageArguments, ListDirectoryArguments, LookupCsvRecordsArguments,
     ProfileCsvArguments, ReadFileArguments, ReadFileLinesArguments, ReadPdfArguments,
@@ -52,6 +53,9 @@ CORE_TOOLS = frozenset({
     "read_file", "read_file_lines", "write_file", "edit_file",
     "list_directory", "search_files", "find_files", "run_shell",
 })
+# No skill offers these. The model gets them only when the user names them with --tools.
+# explore saves context but costs time per question, so it stays opt-in
+OPT_IN_TOOLS = frozenset({"explore"})
 
 # "structured_result" means the result is JSON with separate "status" and "content" fields.
 # Then words like "error" inside a file can't be mistaken for a failed tool.
@@ -396,6 +400,19 @@ TOOL_REGISTRY = {
             "Call it before starting a task the skill covers. Don't load skills the task doesn't need."
         ),
         "arguments": LoadSkillArguments,
+    },
+    "explore": {
+        "handler": explore,
+        "runtime": {"run_explorer": "run_explorer"},
+        "structured_result": True,
+        "description": (
+            "Hand one question about the workspace's files to a helper that can only read, list and search. "
+            "It works in its own context and returns a short report with paths and line numbers, "
+            "so its reads don't fill yours. Use it for questions that need many files, such as where "
+            "something is defined, called or configured. Read the cited lines yourself before editing them. "
+            "The helper doesn't see this conversation, so put everything it needs in the question."
+        ),
+        "arguments": ExploreArguments,
     },
 }
 
