@@ -1,0 +1,130 @@
+""" Run a digest's steps, for the command line and the terminal app """
+
+# Both callers pass say(line) to show progress: the command line prints each line,
+# and the terminal app shows it on its activity line.
+# A cancelled step raises InterruptedError, the same error a cancelled model request raises.
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+import shutil
+import subprocess
+import time
+
+from agent_core.digest.mentions import chart_mentions
+from agent_core.digest.page import build_page
+from agent_core.digest.settings import DigestSettings, settings_folder
+from agent_core.digest.snapshot import (
+    collect_snapshot, count_problems, load_snapshot, save_snapshot, snapshot_path, write_text_safely,
+)
+from agent_core.digest.writer import choose_model, report_path, write_report
+
+
+def digest_names() -> list[str]:
+    """ Return the names of the digests that have a settings file, such as ["market"] """
+    names = []
+    for path in sorted(settings_folder().glob("*.toml")):
+        names.append(path.stem)
+    return names
+
+
+def stop_if_cancelled(should_cancel: Callable[[], bool] | None) -> None:
+    """ Raise InterruptedError when the user asked to stop """
+    if should_cancel is not None and should_cancel():
+        raise InterruptedError("The digest was cancelled")
+
+
+def describe_snapshot(snapshot: dict) -> list[str]:
+    """ Return one line per source, saying what it gave """
+    lines = []
+    for feed in snapshot["feeds"]:
+        if feed["status"] == "ok":
+            lines.append(f"{feed['name']}: {len(feed['items'])} items")
+        else:
+            lines.append(f"{feed['name']}: failed, {feed['error']}")
+    crypto = snapshot.get("crypto")
+    if crypto is not None:
+        if crypto["status"] == "ok":
+            lines.append(f"Coin prices: {len(crypto['prices'])} coins")
+        else:
+            lines.append(f"Coin prices: failed, {crypto['error']}")
+    rates = snapshot.get("exchange_rates")
+    if rates is not None:
+        if rates["status"] == "ok":
+            newest = rates["days"][0]["date"]
+            line = f"Exchange rates: {len(rates['days'])} days, newest {newest}"
+            if "missing_pairs" in rates:
+                line += ", not published: " + ", ".join(rates["missing_pairs"])
+            lines.append(line)
+        else:
+            lines.append(f"Exchange rates: failed, {rates['error']}")
+    watchlist = snapshot.get("watchlist")
+    if watchlist is not None:
+        if watchlist["status"] == "skipped":
+            lines.append(f"Watchlist: skipped, {watchlist['error']}")
+        else:
+            for entry in watchlist["series"]:
+                if entry["status"] == "ok":
+                    lines.append(f"Watchlist {entry['symbol']}: {len(entry['points'])} days")
+                else:
+                    lines.append(f"Watchlist {entry['symbol']}: failed, {entry['error']}")
+    return lines
+
+
+def collect_step(
+        name: str, settings: DigestSettings, now: datetime, *,
+        say: Callable[[str], None], sleep: Callable[[float], None] = time.sleep,
+) -> tuple[Path, int]:
+    """ Collect and save today's snapshot, and return its path and how many sources worked """
+    say("Collecting the sources...")
+    snapshot = collect_snapshot(name, settings, now=now, sleep=sleep)
+    path = snapshot_path(name, settings, now)
+    save_snapshot(snapshot, path)
+    for line in describe_snapshot(snapshot):
+        say(line)
+    worked, failed = count_problems(snapshot)
+    say(f"Saved {path}. {worked} sources worked, {failed} failed.")
+    return path, worked
+
+
+def write_step(
+        name: str, settings: DigestSettings, snapshot_file: Path, model: str | None, *,
+        say: Callable[[str], None], should_cancel: Callable[[], bool] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+) -> Path:
+    """ Write the report and its web page from a snapshot, and return the page's path """
+    snapshot = load_snapshot(snapshot_file)
+    if model is None:
+        model = choose_model(settings)
+    say(f"Writing the report with {model}...")
+    report = write_report(name, settings, snapshot, model=model, should_cancel=should_cancel)
+    # The report is named after the day its data was collected
+    date = datetime.fromisoformat(snapshot["collected_at"]).date().isoformat()
+    path = report_path(name, settings, date)
+    write_text_safely(report, path)
+
+    stop_if_cancelled(should_cancel)
+    say("Looking up charts for what the report mentions...")
+    mentions = chart_mentions(report, settings, snapshot, model=model, sleep=sleep)
+    if mentions is not None:
+        for entry in mentions["series"]:
+            say(f"Chart: {entry['label']} ({entry['symbol']})")
+        for note in mentions["notes"]:
+            say(note)
+    # The web page sits next to the Markdown, with the same name
+    page_path = path.with_suffix(".html")
+    write_text_safely(build_page(report, snapshot, mentions), page_path)
+    say(f"Saved {path} and {page_path.name}.")
+    return page_path
+
+
+def open_in_browser(path: Path) -> bool:
+    """ Open a saved page in the default browser, and say whether that could start """
+    opener = shutil.which("xdg-open")
+    if opener is None:
+        return False
+    # The browser's own messages go nowhere, so they can't mix into the terminal app's screen
+    subprocess.Popen(
+        [opener, path.as_uri()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+    return True

@@ -52,6 +52,10 @@ from agent_core.permission_selector import PermissionSelector
 from agent_core.turn_selector import TurnSelector
 from agent_core.image_profile_selector import ImageProfileSelector
 from agent_core.permissions import PermissionMode, automatically_approve, permission_instructions
+from agent_core.chat_reply import ModelConnectionError
+from agent_core.digest.settings import load_digest_settings
+from agent_core.digest.steps import collect_step, digest_names, open_in_browser, stop_if_cancelled, write_step
+from agent_core.model_client import ModelResponseError
 from agent_core.tools.image_generation import generate_image_for_user
 
 
@@ -406,6 +410,21 @@ class OceanusApp(App, inherit_bindings=False):
             self.query_one(CommandMenu).display = False
             editor.focus()
             return
+        if name == "digest":
+            # /digest needs a digest's name. With only one digest set up, its name is filled in.
+            names = digest_names()
+            text = "/digest "
+            if len(names) == 1:
+                text += names[0]
+            editor.load_text(text)
+            editor.move_cursor(editor.document.end)
+            self.query_one(CommandMenu).display = False
+            editor.focus()
+            if not names:
+                self.notify("No digests are set up yet. Add one in ~/.oceanus/digests/.")
+            elif len(names) > 1:
+                self.notify("Digests: " + ", ".join(names))
+            return
         editor.load_text("")
         self.query_one(CommandMenu).display = False
         editor.focus()
@@ -451,6 +470,12 @@ class OceanusApp(App, inherit_bindings=False):
                 return
             if token == "/image" and arguments:
                 self.start_image_command(arguments[0])
+                return
+            if token == "/digest" and event.attachments:
+                self.notify("/digest takes a digest's name, not images.", severity="warning")
+                return
+            if token == "/digest" and arguments:
+                self.start_digest_command(arguments[0].strip())
                 return
             if (arguments or event.attachments) and token[1:] in self.command_descriptions():
                 self.notify(f"Enter {token} on its own. It takes no arguments or images.", severity="warning")
@@ -555,6 +580,74 @@ class OceanusApp(App, inherit_bindings=False):
         else:
             # A tool message with a path shows the picture's preview
             self.write_message(result, kind="tool", heading="generate_image")
+        # No conversation changed, so finish_task only unlocks the editor and sends queued messages
+        self.finish_task(None, None, failed=error is not None)
+
+    def start_digest_command(self, name: str) -> None:
+        """ Start /digest, which collects a digest's sources and writes its report """
+        # The digest picks its own model from its settings, not the chat's model.
+        # Its report goes to files, and the chat model's conversation stays as it was.
+        if self.busy:
+            self.notify("Wait for the current task to finish before using /digest.")
+            return
+        try:
+            settings = load_digest_settings(name)
+        except ValueError as error:
+            self.notify(str(error), severity="error")
+            return
+        self.query_one("#task-input", PromptEditor).load_text("")
+        self.cancel_event.clear()
+        self.busy = True
+        self.query_one("#model-select", Select).disabled = True
+        self.query_one(ReasoningSelector).set_task_busy(True)
+        self.query_one(PermissionSelector).set_task_busy(True)
+        self.query_one(TurnSelector).set_task_busy(True)
+        self.query_one(ImageProfileSelector).set_task_busy(True)
+        self.sub_title = f"{self.model} | Writing the {name} digest..."
+        self.write_user_message(f"/digest {name}")
+        self.query_one(PromptEditor).placeholder = "Queue a follow-up"
+        self.query_one("#activity", Static).update("Collecting…")
+        self.run_digest_command(name, settings)
+
+    @work(thread=True)
+    def run_digest_command(self, name: str, settings) -> None:
+        """ Collect and write the digest in a background thread """
+
+        def say(line: str) -> None:
+            self.call_from_thread(self.show_activity, line)
+
+        def sleep(seconds: float) -> None:
+            # Waiting for Twelve Data's next minute ends at once when the user presses Esc
+            if self.cancel_event.wait(seconds):
+                raise InterruptedError("The digest was cancelled")
+
+        now = datetime.now().astimezone()
+        try:
+            snapshot_file, worked = collect_step(name, settings, now, say=say, sleep=sleep)
+            if worked == 0:
+                raise ValueError("No source worked, so there's nothing to write about")
+            stop_if_cancelled(self.cancel_event.is_set)
+            page = write_step(
+                name, settings, snapshot_file, None, say=say, should_cancel=self.cancel_event.is_set, sleep=sleep,
+            )
+        except InterruptedError:
+            self.call_from_thread(self.finish_digest_command, None, "The digest was cancelled.")
+        except (ValueError, ModelResponseError, ModelConnectionError) as error:
+            self.call_from_thread(self.finish_digest_command, None, f"The digest stopped: {error}")
+        except Exception as error:
+            self.call_from_thread(self.finish_digest_command, None, f"{type(error).__name__}: {error}")
+        else:
+            self.call_from_thread(self.finish_digest_command, page, None)
+
+    def finish_digest_command(self, page: Path | None, error: str | None) -> None:
+        """ Show where the digest was saved, open it, and unlock the editor """
+        if error is not None:
+            self.write_message(error, kind="error")
+        else:
+            text = f"Saved {page}, with the Markdown copy next to it."
+            if open_in_browser(page):
+                text += " It's opening in your browser."
+            self.write_message(text, kind="tool", heading="digest")
         # No conversation changed, so finish_task only unlocks the editor and sends queued messages
         self.finish_task(None, None, failed=error is not None)
 
