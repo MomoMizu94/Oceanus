@@ -35,4 +35,4 @@ include = ["agent_core*", "agents*"]
 # Keep the coding agent's prompt and settings available after installation.
 [tool.setuptools.package-data]
 "agents.coding" = ["*.md", "*.yaml", "skills/*/SKILL.md"]
-"agent_core" = ["assets/greeting.png", "assets/greeting-avatar.png", "assets/cl100k_base.tiktoken"]
+"agent_core" = ["assets/greeting.png", "assets/greeting-avatar.png", "assets/cl100k_base.tiktoken", "digest/*.toml"]

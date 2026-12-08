@@ -1,0 +1,28 @@
+# An example digest. Copy it to ~/.oceanus/digests/<name>.toml and change it to suit you.
+# Collect today's snapshot with:
+#     python -m agent_core.digest collect <name>
+
+title = "Daily digest"
+# Snapshots go in a "snapshots" folder inside this one
+output_folder = "~/Documents/Digests/daily"
+# News older than this is left out. On Mondays the limit reaches back over the weekend.
+max_age_hours = 24
+
+# Each feed is an RSS or Atom address. "group" tells the report writer what the feed is for.
+[[feeds]]
+name = "Example news"
+url = "https://example.com/news/rss.xml"
+group = "news"
+max_items = 15
+
+# Optional: the European Central Bank's daily reference rates. Each pair is the price of
+# one unit of the first currency in the second, such as "EUR/USD" or "USD/JPY".
+[exchange_rates]
+pairs = ["EUR/USD"]
+days = 10
+
+# Optional: prices from CoinGecko, which needs no key for one request a day.
+# The ids are CoinGecko's own.
+# [crypto]
+# coins = ["<coingecko-id>"]
+# vs_currencies = ["usd"]

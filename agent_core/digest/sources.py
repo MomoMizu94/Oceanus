@@ -1,0 +1,272 @@
+""" Download and read news feeds, exchange rates and crypto prices """
+
+# Everything read here is untrusted text from other sites.
+# It is only stored in the snapshot, and the report writer treats it as data.
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
+import json
+import re
+from urllib.parse import urlencode
+from xml.etree import ElementTree
+
+import httpx
+
+
+# The European Central Bank's official reference rates for the last 90 days.
+# Each rate is the price of one euro. They're published around 16:00 Central European Time.
+ECB_RATES_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
+# CoinGecko's free price endpoint. It works without a key for a few calls a minute.
+COINGECKO_PRICE_URL = "https://api.coingecko.com/api/v3/simple/price"
+
+# A plain feed-reader name that says nothing about the user. Some sites refuse browser-like names.
+USER_AGENT = "Oceanus-digest/0.1 (feed reader)"
+DOWNLOAD_TIMEOUT_SECONDS = 20
+MAX_DOWNLOAD_BYTES = 3_000_000
+MAX_TITLE_CHARS = 300
+MAX_SUMMARY_CHARS = 600
+
+
+def download(url: str, *, client: httpx.Client | None = None) -> bytes:
+    """ Fetch one address over HTTPS and return at most MAX_DOWNLOAD_BYTES """
+    own_client = client is None
+    if own_client:
+        client = httpx.Client(
+            timeout=DOWNLOAD_TIMEOUT_SECONDS, follow_redirects=True, max_redirects=5,
+            headers={"User-Agent": USER_AGENT},
+        )
+    try:
+        with client.stream("GET", url) as response:
+            # A redirect could lead to a plain-HTTP address, which is refused
+            if response.url.scheme != "https":
+                raise ValueError(f"{url} redirected to a non-HTTPS address")
+            if response.status_code != 200:
+                raise ValueError(f"{url} answered with HTTP {response.status_code}")
+            received = bytearray()
+            for chunk in response.iter_bytes():
+                received.extend(chunk)
+                if len(received) > MAX_DOWNLOAD_BYTES:
+                    raise ValueError(f"{url} sent more than {MAX_DOWNLOAD_BYTES:,} bytes")
+            return bytes(received)
+    except httpx.HTTPError as error:
+        raise ValueError(f"{url} couldn't be fetched: {error}") from None
+    finally:
+        if own_client:
+            client.close()
+
+
+# Tags that start a new block of text, so the words on each side get a space between them
+BLOCK_TAGS = frozenset({"p", "br", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td"})
+
+
+class TextExtractor(HTMLParser):
+    """ Collect the visible text of an HTML snippet """
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.pieces = []
+        self.skipping = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self.skipping += 1
+        elif tag in BLOCK_TAGS:
+            self.pieces.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style") and self.skipping:
+            self.skipping -= 1
+        elif tag in BLOCK_TAGS:
+            self.pieces.append(" ")
+
+    def handle_data(self, data):
+        if not self.skipping:
+            self.pieces.append(data)
+
+
+def plain_text(text: str, limit: int) -> str:
+    """ Turn a feed's HTML snippet into one line of plain text, cut at limit characters """
+    extractor = TextExtractor()
+    extractor.feed(text)
+    extractor.close()
+    joined = "".join(extractor.pieces)
+    # Collapse line breaks and repeated spaces into single spaces
+    single_line = re.sub(r"\s+", " ", joined).strip()
+    if len(single_line) > limit:
+        single_line = single_line[:limit].rstrip() + "…"
+    return single_line
+
+
+def local_name(tag: str) -> str:
+    """ Return an XML tag without its namespace, such as "entry" for "{...Atom}entry" """
+    return tag.rsplit("}", 1)[-1]
+
+
+def child_text(element, *names: str) -> str:
+    """ Return the text of the first child with one of these names """
+    for name in names:
+        for child in element:
+            if local_name(child.tag) == name and child.text and child.text.strip():
+                return child.text.strip()
+    return ""
+
+
+def item_link(element) -> str | None:
+    """ Return a feed item's web address, or None when it has no usable one """
+    # RSS puts the address inside <link>. Atom puts it in <link href="..." rel="alternate">.
+    for child in element:
+        if local_name(child.tag) != "link":
+            continue
+        address = child.attrib.get("href") or (child.text or "")
+        relation = child.attrib.get("rel", "alternate")
+        address = address.strip()
+        if relation == "alternate" and address.startswith(("https://", "http://")):
+            return address
+    return None
+
+
+def parse_date(text: str) -> datetime | None:
+    """ Read an RSS or Atom date, or return None if it can't be read """
+    if not text:
+        return None
+    parsed = None
+    try:
+        # RSS uses dates such as "Mon, 08 Dec 2026 14:05:00 GMT"
+        parsed = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        try:
+            # Atom uses dates such as "2026-12-08T14:05:00Z"
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+    # A date without a time zone is taken as UTC
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def parse_feed(data: bytes, *, max_items: int, newer_than: datetime) -> list[dict]:
+    """ Read the newest items of an RSS or Atom feed """
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError as error:
+        raise ValueError(f"the feed isn't valid XML: {error}") from None
+
+    dated_items = []
+    undated_items = []
+    for element in root.iter():
+        # RSS calls each story an item, Atom calls it an entry
+        if local_name(element.tag) not in ("item", "entry"):
+            continue
+        title = plain_text(child_text(element, "title"), MAX_TITLE_CHARS)
+        if not title:
+            continue
+        published = parse_date(child_text(element, "pubDate", "published", "updated", "date"))
+        if published is not None and published < newer_than:
+            continue
+        summary_html = child_text(element, "description", "summary", "content")
+        item = {
+            "title": title,
+            "link": item_link(element),
+            "published": None,
+            "summary": plain_text(summary_html, MAX_SUMMARY_CHARS),
+        }
+        if published is None:
+            undated_items.append(item)
+        else:
+            item["published"] = published.astimezone(timezone.utc).isoformat(timespec="minutes")
+            dated_items.append((published, item))
+
+    # Newest first, then the items without a date in the feed's own order
+    dated_items.sort(key=lambda pair: pair[0], reverse=True)
+    items = [item for _, item in dated_items] + undated_items
+    return items[:max_items]
+
+
+def pair_rate(euro_rates: dict[str, float], pair: str) -> float | None:
+    """ Work out one pair's rate from the euro rates of one day """
+    # The ECB gives the price of one euro in each currency, such as EUR/USD and EUR/JPY.
+    # USD/JPY is then EUR/JPY divided by EUR/USD.
+    base, quote = pair.split("/")
+    base_per_euro = 1.0 if base == "EUR" else euro_rates.get(base)
+    quote_per_euro = 1.0 if quote == "EUR" else euro_rates.get(quote)
+    if base_per_euro is None or quote_per_euro is None:
+        return None
+    rate = quote_per_euro / base_per_euro
+    # Six significant digits, the same precision the ECB publishes
+    return float(f"{rate:.6g}")
+
+
+def parse_exchange_rates(data: bytes, *, pairs: list[str], days: int) -> list[dict]:
+    """ Read the ECB's rates and work out each pair, newest day first """
+    try:
+        root = ElementTree.fromstring(data)
+    except ElementTree.ParseError as error:
+        raise ValueError(f"the ECB rates aren't valid XML: {error}") from None
+
+    rate_days = []
+    # The file holds one <Cube time="..."> per working day, with one <Cube currency=... rate=...> per currency
+    for element in root.iter():
+        if local_name(element.tag) != "Cube" or "time" not in element.attrib:
+            continue
+        euro_rates = {}
+        for child in element:
+            currency = child.attrib.get("currency")
+            try:
+                euro_rates[currency] = float(child.attrib.get("rate", ""))
+            except ValueError:
+                # A missing or broken rate leaves that currency out for the day
+                continue
+        rates = {}
+        for pair in pairs:
+            rate = pair_rate(euro_rates, pair)
+            if rate is not None:
+                rates[pair] = rate
+        rate_days.append({"date": element.attrib["time"], "rates": rates})
+
+    if not rate_days:
+        raise ValueError("the ECB file held no rates")
+    rate_days.sort(key=lambda day: day["date"], reverse=True)
+    return rate_days[:days]
+
+
+def crypto_price_url(coins: list[str], vs_currencies: list[str]) -> str:
+    """ Return the CoinGecko address that prices these coins """
+    query = urlencode({
+        "ids": ",".join(coins),
+        "vs_currencies": ",".join(vs_currencies),
+        "include_24hr_change": "true",
+        "include_last_updated_at": "true",
+    })
+    return f"{COINGECKO_PRICE_URL}?{query}"
+
+
+def parse_crypto_prices(data: bytes, *, coins: list[str], vs_currencies: list[str]) -> list[dict]:
+    """ Read CoinGecko's prices and 24-hour changes for each coin """
+    try:
+        values = json.loads(data)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"CoinGecko's answer isn't JSON: {error}") from None
+    if not isinstance(values, dict):
+        raise ValueError("CoinGecko's answer isn't a JSON object")
+
+    prices = []
+    for coin in coins:
+        coin_values = values.get(coin)
+        if not isinstance(coin_values, dict):
+            # An unknown coin id is simply missing from the answer
+            prices.append({"coin": coin, "missing": True})
+            continue
+        entry = {"coin": coin, "price": {}, "change_24h_percent": {}}
+        for currency in vs_currencies:
+            price = coin_values.get(currency)
+            change = coin_values.get(f"{currency}_24h_change")
+            if isinstance(price, (int, float)):
+                entry["price"][currency] = price
+            if isinstance(change, (int, float)):
+                entry["change_24h_percent"][currency] = round(change, 2)
+        updated = coin_values.get("last_updated_at")
+        if isinstance(updated, int):
+            entry["updated"] = datetime.fromtimestamp(updated, timezone.utc).isoformat(timespec="minutes")
+        prices.append(entry)
+    return prices
