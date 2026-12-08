@@ -18,6 +18,8 @@ from agent_core.model_profiles import OLLAMA_PREFIX, TESTED_PROFILES, preferred_
 
 # Markdown links such as [text](L12) or [text](https://example.com/page)
 MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((\S+?)\)")
+# A link id written on its own, such as [L12], with no (address) after it
+BARE_LINK_ID = re.compile(r" ?\[(L\d+)\](?!\()")
 
 
 def load_writer_prompt() -> str:
@@ -195,7 +197,17 @@ def resolve_links(report: str, links_by_id: dict[str, str]) -> tuple[str, int]:
         removed += 1
         return text
 
-    return MARKDOWN_LINK.sub(replace, report), removed
+    def replace_bare_id(match: re.Match) -> str:
+        nonlocal removed
+        link_id = match.group(1)
+        # The model cited a story by its id alone. It becomes a small "source" link.
+        if link_id in links_by_id:
+            return f" ([source]({links_by_id[link_id]}))"
+        removed += 1
+        return ""
+
+    report = MARKDOWN_LINK.sub(replace, report)
+    return BARE_LINK_ID.sub(replace_bare_id, report), removed
 
 
 def report_footer(snapshot: dict, model: str, removed_links: int) -> str:

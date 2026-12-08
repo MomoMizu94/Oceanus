@@ -108,13 +108,28 @@ def names_match(model_name: str, symbol: str, listed_name: str) -> bool:
     return short_name.lower() == initials
 
 
+# Endings that only say what kind of company it is, cut from chart titles
+COMPANY_ENDINGS = (", Inc.", " Inc.", " Inc", " Corporation", " Corp.", " Holdings", " plc", " N.V.", " Ltd.")
+
+
 def short_listing_name(name: str) -> str:
-    """ Drop share-class endings, so "Coinbase Global Inc. Class A Common Stock" becomes "Coinbase Global Inc." """
-    for ending in (" Class ", " Common Stock", " Ordinary Shares"):
+    """ Shorten a listed name, so "Coinbase Global Inc. Class A Common Stock" becomes "Coinbase Global" """
+    # First the share class, which comes after the company's name.
+    # An ADR (American Depositary Receipt) is how a foreign company such as Nokia lists in the US.
+    for ending in (" Class ", " Common Stock", " Ordinary Shares", " Sponsored ADR", " ADR"):
         position = name.find(ending)
         if position > 0:
             name = name[:position]
-    return name.strip()
+    name = name.strip()
+    # Then the company type. "Booking Holdings Inc." loses both endings.
+    shortened = True
+    while shortened:
+        shortened = False
+        for ending in COMPANY_ENDINGS:
+            if name.endswith(ending) and len(name) > len(ending):
+                name = name[:-len(ending)].strip()
+                shortened = True
+    return name
 
 
 def chart_mentions(
