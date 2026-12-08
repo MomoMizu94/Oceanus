@@ -3,6 +3,9 @@
 # python -m agent_core.digest collect market   saves today's snapshot, without the model
 # python -m agent_core.digest write market     writes today's report from that snapshot
 # python -m agent_core.digest run market       does both
+# python -m agent_core.digest tick market      does the next scheduled step, for the timer
+# python -m agent_core.digest install-timer market   turns on the weekday timer
+# python -m agent_core.digest remove-timer market    turns it off again
 # Each step reads ~/.oceanus/digests/market.toml.
 import argparse
 from datetime import datetime
@@ -12,7 +15,9 @@ import sys
 
 from agent_core.digest.settings import load_digest_settings
 from agent_core.digest.snapshot import snapshot_path
+from agent_core.digest.schedule import tick
 from agent_core.digest.steps import collect_step, write_step
+from agent_core.digest.timer import install_timer, remove_timer
 from agent_core.chat_reply import ModelConnectionError
 from agent_core.model_client import ModelResponseError
 
@@ -37,11 +42,14 @@ def main() -> None:
         ("collect", "Fetch the digest's sources and save today's snapshot. No model is used."),
         ("write", "Write the report from a snapshot with the model."),
         ("run", "Collect today's snapshot, then write the report."),
+        ("tick", "Do the next scheduled step: collect, write when the card is free, or ask."),
+        ("install-timer", "Write and turn on the weekday systemd timer for this digest."),
+        ("remove-timer", "Turn off the digest's timer and delete its files."),
     ):
         command = steps.add_parser(step, help=help_text)
         command.add_argument("name", help="The digest's name, such as market.")
         command.add_argument("--settings", type=Path, help="Use this settings file instead of ~/.oceanus/digests/<name>.toml.")
-        if step != "collect":
+        if step in ("write", "run"):
             command.add_argument("--model", help="Write with this model instead of the one in the settings.")
         if step == "write":
             command.add_argument("--snapshot", type=Path, help="Write from this snapshot instead of today's.")
@@ -55,7 +63,19 @@ def main() -> None:
     # The local time, with its time zone, so files and times match the user's day
     now = datetime.now().astimezone()
     try:
-        if arguments.step == "collect":
+        if arguments.step == "tick":
+            outcome = tick(arguments.name, settings, now, say=say)
+            # A failed step shows as failed in the timer's log
+            if outcome in ("failed", "collect failed"):
+                sys.exit(1)
+        elif arguments.step == "install-timer":
+            for path in install_timer(arguments.name, settings.schedule):
+                say(f"Wrote {path}")
+            say(f"The timer is on. See it with: systemctl --user list-timers oceanus-digest-{arguments.name}.timer")
+        elif arguments.step == "remove-timer":
+            for path in remove_timer(arguments.name):
+                say(f"Removed {path}")
+        elif arguments.step == "collect":
             collect_or_exit(arguments.name, settings, now)
         elif arguments.step == "write":
             snapshot_file = arguments.snapshot or snapshot_path(arguments.name, settings, now)
