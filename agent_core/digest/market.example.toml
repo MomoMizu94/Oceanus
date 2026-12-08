@@ -26,3 +26,10 @@ days = 10
 # [crypto]
 # coins = ["<coingecko-id>"]
 # vs_currencies = ["usd"]
+
+# Optional: daily price charts from Twelve Data's free plan. It needs a free key in the
+# TWELVE_DATA_API_KEY environment variable. Funds such as SPY stand in for the index they follow.
+# chart_days = 30            # put this line at the top, before the first [table]
+# [[watchlist]]
+# symbol = "SPY"
+# label = "S&P 500 (via SPY)"

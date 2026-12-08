@@ -2,22 +2,27 @@
 
 # The snapshot is plain JSON. It records what every source said at collection time,
 # including the sources that failed, so the report can say how fresh and complete it is.
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from agent_core.digest.settings import DigestSettings
 from agent_core.digest.sources import (
-    ECB_RATES_URL, crypto_price_url, download, parse_crypto_prices, parse_exchange_rates, parse_feed,
+    ECB_RATES_URL, TWELVE_DATA_KEY_VARIABLE, TWELVE_DATA_REQUESTS_PER_MINUTE, crypto_price_url, download,
+    parse_crypto_prices, parse_exchange_rates, parse_feed, parse_time_series, time_series_url,
+    twelve_data_headers,
 )
 
 
 MONDAY = 0
 # On Mondays the news reaches back over the weekend: Friday evening to Monday evening
 WEEKEND_EXTRA_HOURS = 48
+# A little over a minute, so the next requests fall in a new minute of Twelve Data's limit
+RATE_LIMIT_PAUSE_SECONDS = 62
 
 
 def news_cutoff(now: datetime, max_age_hours: int) -> datetime:
@@ -28,13 +33,57 @@ def news_cutoff(now: datetime, max_age_hours: int) -> datetime:
     return now - timedelta(hours=hours)
 
 
+def collect_price_series(
+        symbols: list[tuple[str, str]], days: int, *, key: str,
+        fetch: Callable[..., bytes], sleep: Callable[[float], None],
+) -> list[dict]:
+    """ Fetch daily prices for each (symbol, label), within Twelve Data's minute limit """
+    series = []
+    for index, (symbol, label) in enumerate(symbols):
+        # After every 8 requests, wait for the next minute
+        if index and index % TWELVE_DATA_REQUESTS_PER_MINUTE == 0:
+            sleep(RATE_LIMIT_PAUSE_SECONDS)
+        entry = {"symbol": symbol, "label": label}
+        try:
+            data = fetch(time_series_url(symbol, days), headers=twelve_data_headers(key), keep_error_answers=True)
+            entry.update(parse_time_series(data))
+            entry["status"] = "ok"
+        except ValueError as error:
+            entry["status"] = "failed"
+            entry["error"] = str(error)
+        series.append(entry)
+    return series
+
+
+def collect_watchlist(
+        settings: DigestSettings, *, environment: Mapping[str, str],
+        fetch: Callable[..., bytes], sleep: Callable[[float], None],
+) -> dict:
+    """ Fetch the watchlist's prices, or say why they were skipped """
+    watchlist = {"source": "Twelve Data"}
+    key = environment.get(TWELVE_DATA_KEY_VARIABLE, "").strip()
+    if not key:
+        watchlist["status"] = "skipped"
+        watchlist["error"] = f"{TWELVE_DATA_KEY_VARIABLE} isn't set"
+        return watchlist
+    symbols = [(item.symbol, item.label) for item in settings.watchlist]
+    watchlist["series"] = collect_price_series(symbols, settings.chart_days, key=key, fetch=fetch, sleep=sleep)
+    worked = any(entry["status"] == "ok" for entry in watchlist["series"])
+    watchlist["status"] = "ok" if worked else "failed"
+    if not worked:
+        watchlist["error"] = watchlist["series"][0]["error"]
+    return watchlist
+
+
 def collect_snapshot(
         name: str, settings: DigestSettings, *, now: datetime,
-        fetch: Callable[[str], bytes] = download,
+        fetch: Callable[..., bytes] = download,
+        environment: Mapping[str, str] = os.environ,
+        sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
     """ Fetch every source in the settings and return the snapshot """
     # now must carry a time zone, so the times in the snapshot are unambiguous.
-    # fetch is replaceable, so checks can run without the network.
+    # fetch, environment and sleep are replaceable, so checks can run without the network.
     if now.tzinfo is None:
         raise ValueError("now must include a time zone")
     cutoff = news_cutoff(now, settings.max_age_hours)
@@ -92,6 +141,9 @@ def collect_snapshot(
             rates["error"] = str(error)
         snapshot["exchange_rates"] = rates
 
+    if settings.watchlist:
+        snapshot["watchlist"] = collect_watchlist(settings, environment=environment, fetch=fetch, sleep=sleep)
+
     return snapshot
 
 
@@ -100,12 +152,11 @@ def snapshot_path(name: str, settings: DigestSettings, now: datetime) -> Path:
     return settings.output_path() / "snapshots" / f"{name}-{now.date().isoformat()}.json"
 
 
-def save_snapshot(snapshot: dict, path: Path) -> None:
-    """ Write the snapshot, so a half-written file never replaces a whole one """
+def write_text_safely(text: str, path: Path) -> None:
+    """ Write a file, so a half-written file never replaces a whole one """
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(snapshot, indent=2, ensure_ascii=False)
     # Write to a temporary file in the same folder, then swap it in with one rename
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".snapshot-", suffix=".json")
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".digest-", suffix=path.suffix)
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as file:
             file.write(text)
@@ -115,17 +166,32 @@ def save_snapshot(snapshot: dict, path: Path) -> None:
         raise
 
 
+def save_snapshot(snapshot: dict, path: Path) -> None:
+    """ Write the snapshot as JSON """
+    write_text_safely(json.dumps(snapshot, indent=2, ensure_ascii=False), path)
+
+
+def load_snapshot(path: Path) -> dict:
+    """ Read a saved snapshot """
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError(f"No snapshot at {path}. Run the collect step first.") from None
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path} isn't a valid snapshot: {error}") from None
+
+
 def count_problems(snapshot: dict) -> tuple[int, int]:
     """ Return how many sources worked and how many failed """
     worked = 0
     failed = 0
     sources = list(snapshot["feeds"])
-    for key in ("crypto", "exchange_rates"):
+    for key in ("crypto", "exchange_rates", "watchlist"):
         if key in snapshot:
             sources.append(snapshot[key])
     for source in sources:
         if source["status"] == "ok":
             worked += 1
-        else:
+        elif source["status"] == "failed":
             failed += 1
     return worked, failed

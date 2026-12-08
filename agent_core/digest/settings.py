@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 DIGEST_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 CURRENCY_PAIR_PATTERN = re.compile(r"^[A-Z]{3}/[A-Z]{3}$")
+# Ticker symbols such as "SPY", "BRK.B" or "BTC/USD"
+SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9./-]{0,19}$")
 
 
 def settings_folder() -> Path:
@@ -65,6 +67,20 @@ class ExchangeRateSettings(StrictSettings):
         return pairs
 
 
+class WatchSettings(StrictSettings):
+    # The symbol as Twelve Data knows it, such as "SPY" or "BTC/USD"
+    symbol: str
+    # The name shown on the chart, such as "S&P 500 (via SPY)"
+    label: str = Field(min_length=1, max_length=60)
+
+    @field_validator("symbol")
+    @classmethod
+    def check_symbol(cls, symbol: str) -> str:
+        if not SYMBOL_PATTERN.match(symbol):
+            raise ValueError(f"{symbol!r} isn't a ticker symbol such as \"SPY\" or \"BTC/USD\"")
+        return symbol
+
+
 class DigestSettings(StrictSettings):
     title: str = Field(min_length=1, max_length=100)
     output_folder: str = Field(min_length=1)
@@ -73,6 +89,13 @@ class DigestSettings(StrictSettings):
     feeds: list[FeedSettings] = Field(default_factory=list, max_length=40)
     crypto: CryptoSettings | None = None
     exchange_rates: ExchangeRateSettings | None = None
+    # Prices charted every day, from Twelve Data. They need the TWELVE_DATA_API_KEY variable.
+    watchlist: list[WatchSettings] = Field(default_factory=list, max_length=20)
+    # How many trading days each watchlist chart shows
+    chart_days: int = Field(30, ge=5, le=120)
+    # The model that writes the report, such as "ollama_chat/<name>".
+    # Without it, the local model marked as preferred writes it.
+    model: str | None = Field(None, min_length=1)
 
     def output_path(self) -> Path:
         """ Return the output folder with ~ expanded """

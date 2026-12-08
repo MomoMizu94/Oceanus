@@ -6,7 +6,7 @@ from html import escape
 from agent_core.report_limits import MAX_MARKDOWN_CHARS
 
 
-def parse_report_markdown(markdown: str, *, images: bool = False):
+def parse_report_markdown(markdown: str, *, images: bool = False, linkify: bool = True):
     # Data validation
     if not isinstance(markdown, str):
         raise ValueError("Report Markdown must be text!")
@@ -17,13 +17,17 @@ def parse_report_markdown(markdown: str, *, images: bool = False):
     if "\x00" in markdown:
         raise ValueError("Report Markdown must not contain NUL characters!")
 
-    parser = MarkdownIt("commonmark", {"html": False, "linkify": True})
+    # linkify turns bare web addresses into links. The digest page turns it off,
+    # because only links checked against the collected news may be clickable there.
+    parser = MarkdownIt("commonmark", {"html": False, "linkify": linkify})
     parser.enable("table")
-    parser.enable("linkify")
+    if linkify:
+        parser.enable("linkify")
     if not images:
         parser.disable("image")
 
-    parser.linkify.set({"fuzzy_link": False, "fuzzy_email": False})
+    if linkify:
+        parser.linkify.set({"fuzzy_link": False, "fuzzy_email": False})
     parser.use(anchors_plugin, min_level=1, max_level=6)
 
     environment = {}
