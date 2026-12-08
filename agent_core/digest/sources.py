@@ -319,6 +319,11 @@ def parse_time_series(data: bytes) -> dict:
         raise ValueError(f"Twelve Data refused: {message}")
 
     meta = values.get("meta") or {}
+    currency = meta.get("currency")
+    # A pair such as BTC/USD has no "currency". Its price is in the second half of the symbol.
+    symbol = str(meta.get("symbol", ""))
+    if not currency and "/" in symbol:
+        currency = symbol.split("/")[1]
     points = []
     # Twelve Data lists the newest day first, and gives prices as text
     for row in reversed(values.get("values") or []):
@@ -329,7 +334,7 @@ def parse_time_series(data: bytes) -> dict:
     if not points:
         raise ValueError("Twelve Data returned no prices")
     return {
-        "currency": meta.get("currency"),
+        "currency": currency,
         "exchange": meta.get("exchange"),
         "type": meta.get("type"),
         "points": points,

@@ -10,7 +10,7 @@ from importlib.resources import files
 from pathlib import Path
 import re
 
-from agent_core.digest.page import series_changes
+from agent_core.digest.page import format_number, series_changes
 from agent_core.digest.settings import DigestSettings, settings_folder
 from agent_core.model_client import ModelResponseError, call_completion
 from agent_core.model_profiles import OLLAMA_PREFIX, TESTED_PROFILES, preferred_startup_model, read_user_profiles
@@ -94,8 +94,10 @@ def render_data_tables(snapshot: dict) -> list[str]:
             changes = series_changes(entry["points"])
             day = "" if changes["day"] is None else f"{changes['day']:+.2f}%"
             period = "" if changes["period"] is None else f"{changes['period']:+.2f}% since {changes['first_date']}"
+            # Rounded like the page's cards, so the report and the charts show the same price
+            price = format_number(changes["newest"])
             lines.append(
-                f"| {entry['label']} | {entry['symbol']} | {changes['newest']} {entry.get('currency') or ''} "
+                f"| {entry['label']} | {entry['symbol']} | {price} {entry.get('currency') or ''} "
                 f"| {changes['newest_date']} | {day} | {period} |"
             )
         lines.append("")
