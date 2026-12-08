@@ -7,7 +7,7 @@ from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import json
 import re
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -18,6 +18,11 @@ import httpx
 ECB_RATES_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xml"
 # CoinGecko's free price endpoint. It works without a key for a few calls a minute.
 COINGECKO_PRICE_URL = "https://api.coingecko.com/api/v3/simple/price"
+# Twelve Data's daily prices. The free plan covers US stocks and ETFs, currencies and crypto.
+TWELVE_DATA_SERIES_URL = "https://api.twelvedata.com/time_series"
+TWELVE_DATA_KEY_VARIABLE = "TWELVE_DATA_API_KEY"
+# The free plan allows 8 requests a minute
+TWELVE_DATA_REQUESTS_PER_MINUTE = 8
 
 # A plain feed-reader name that says nothing about the user. Some sites refuse browser-like names.
 USER_AGENT = "Oceanus-digest/0.1 (feed reader)"
@@ -27,8 +32,14 @@ MAX_TITLE_CHARS = 300
 MAX_SUMMARY_CHARS = 600
 
 
-def download(url: str, *, client: httpx.Client | None = None) -> bytes:
+def download(
+        url: str, *, client: httpx.Client | None = None, headers: dict | None = None,
+        keep_error_answers: bool = False,
+) -> bytes:
     """ Fetch one address over HTTPS and return at most MAX_DOWNLOAD_BYTES """
+    # Keys go in headers, never in the address, so error messages can't reveal them.
+    # keep_error_answers returns the answer even with an error status, for services that
+    # explain a refusal in the answer, such as Twelve Data.
     own_client = client is None
     if own_client:
         client = httpx.Client(
@@ -36,11 +47,11 @@ def download(url: str, *, client: httpx.Client | None = None) -> bytes:
             headers={"User-Agent": USER_AGENT},
         )
     try:
-        with client.stream("GET", url) as response:
+        with client.stream("GET", url, headers=headers) as response:
             # A redirect could lead to a plain-HTTP address, which is refused
             if response.url.scheme != "https":
                 raise ValueError(f"{url} redirected to a non-HTTPS address")
-            if response.status_code != 200:
+            if response.status_code != 200 and not keep_error_answers:
                 raise ValueError(f"{url} answered with HTTP {response.status_code}")
             received = bytearray()
             for chunk in response.iter_bytes():
@@ -111,6 +122,17 @@ def child_text(element, *names: str) -> str:
     return ""
 
 
+def drop_tracking(address: str) -> str:
+    """ Remove tracking codes such as utm_source=rss from a web address """
+    # They only tell the site where the click came from, and they make links long
+    parts = urlsplit(address)
+    kept = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if not key.lower().startswith("utm_"):
+            kept.append((key, value))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept), parts.fragment))
+
+
 def item_link(element) -> str | None:
     """ Return a feed item's web address, or None when it has no usable one """
     # RSS puts the address inside <link>. Atom puts it in <link href="..." rel="alternate">.
@@ -121,7 +143,7 @@ def item_link(element) -> str | None:
         relation = child.attrib.get("rel", "alternate")
         address = address.strip()
         if relation == "alternate" and address.startswith(("https://", "http://")):
-            return address
+            return drop_tracking(address)
     return None
 
 
@@ -270,3 +292,45 @@ def parse_crypto_prices(data: bytes, *, coins: list[str], vs_currencies: list[st
             entry["updated"] = datetime.fromtimestamp(updated, timezone.utc).isoformat(timespec="minutes")
         prices.append(entry)
     return prices
+
+
+def time_series_url(symbol: str, days: int) -> str:
+    """ Return the Twelve Data address for a symbol's daily prices """
+    query = urlencode({"symbol": symbol, "interval": "1day", "outputsize": days})
+    return f"{TWELVE_DATA_SERIES_URL}?{query}"
+
+
+def twelve_data_headers(key: str) -> dict:
+    """ Return the header that carries the Twelve Data key """
+    return {"Authorization": f"apikey {key}"}
+
+
+def parse_time_series(data: bytes) -> dict:
+    """ Read Twelve Data's daily prices, oldest day first """
+    try:
+        values = json.loads(data)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Twelve Data's answer isn't JSON: {error}") from None
+    if not isinstance(values, dict):
+        raise ValueError("Twelve Data's answer isn't a JSON object")
+    if values.get("status") != "ok":
+        # Twelve Data explains refusals, such as an unknown symbol or the minute's limit
+        message = str(values.get("message", "no reason given"))[:200]
+        raise ValueError(f"Twelve Data refused: {message}")
+
+    meta = values.get("meta") or {}
+    points = []
+    # Twelve Data lists the newest day first, and gives prices as text
+    for row in reversed(values.get("values") or []):
+        try:
+            points.append([str(row["datetime"])[:10], float(row["close"])])
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not points:
+        raise ValueError("Twelve Data returned no prices")
+    return {
+        "currency": meta.get("currency"),
+        "exchange": meta.get("exchange"),
+        "type": meta.get("type"),
+        "points": points,
+    }
