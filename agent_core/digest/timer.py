@@ -41,6 +41,9 @@ def run_times(schedule: ScheduleSettings) -> list[str]:
         if text not in times:
             times.append(text)
         current += timedelta(minutes=STEP_MINUTES)
+    # An ask time between two steps, such as 21:02, still gets its own run
+    if schedule.ask_at not in times:
+        times.append(schedule.ask_at)
     return times
 
 
@@ -56,8 +59,12 @@ def calendar_lines(times: list[str]) -> list[str]:
     return lines
 
 
-def unit_texts(name: str, schedule: ScheduleSettings) -> tuple[str, str]:
+def unit_texts(name: str, schedule: ScheduleSettings, settings_file: Path | None = None) -> tuple[str, str]:
     """ Return the service and timer files for a digest """
+    command = f'"{sys.executable}" -m agent_core.digest tick {name}'
+    # A settings file given to install-timer is the one every run reads
+    if settings_file is not None:
+        command += f' --settings "{settings_file.expanduser().resolve()}"'
     service = "\n".join([
         "[Unit]",
         f"Description=Oceanus {name} digest: collect, write and notify",
@@ -67,7 +74,7 @@ def unit_texts(name: str, schedule: ScheduleSettings) -> tuple[str, str]:
         f"WorkingDirectory={REPOSITORY}",
         f"EnvironmentFile={KEY_FILE}",
         # The interpreter that installed the timer, so the same packages are used
-        f'ExecStart="{sys.executable}" -m agent_core.digest tick {name}',
+        f"ExecStart={command}",
         "",
     ])
     timer = "\n".join([
@@ -87,11 +94,14 @@ def unit_texts(name: str, schedule: ScheduleSettings) -> tuple[str, str]:
     return service, timer
 
 
-def install_timer(name: str, schedule: ScheduleSettings, *, run: Callable = subprocess.run) -> list[Path]:
+def install_timer(
+        name: str, schedule: ScheduleSettings, settings_file: Path | None = None, *,
+        run: Callable = subprocess.run,
+) -> list[Path]:
     """ Write the service and timer files, then turn the timer on """
     folder = unit_folder()
     folder.mkdir(parents=True, exist_ok=True)
-    service, timer = unit_texts(name, schedule)
+    service, timer = unit_texts(name, schedule, settings_file)
     service_path = folder / f"{unit_name(name)}.service"
     timer_path = folder / f"{unit_name(name)}.timer"
     service_path.write_text(service, encoding="utf-8")

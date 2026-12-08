@@ -8,6 +8,8 @@ import subprocess
 
 
 APP_NAME = "Oceanus"
+# Returned when the notification couldn't be shown at all, so nobody could answer it
+NOT_SHOWN = "not shown"
 # Without buttons, notify-send returns at once. This only guards against a stuck call.
 QUICK_WAIT_SECONDS = 10
 
@@ -20,9 +22,10 @@ def notify(
     """ Show a notification, and return the name of the button pressed, if any """
     # actions maps each button's name to its text, such as {"write": "Write now"}.
     # A button named "default" has no button. Clicking the notification presses it.
+    # Closing the notification returns None. A notification that never showed returns NOT_SHOWN.
     path = shutil.which("notify-send")
     if path is None:
-        return None
+        return NOT_SHOWN
     command = [path, f"--app-name={APP_NAME}", f"--urgency={urgency}"]
     if expire_seconds is not None:
         command.append(f"--expire-time={expire_seconds * 1000}")
@@ -31,8 +34,13 @@ def notify(
     command += [summary, body]
     try:
         result = run(command, capture_output=True, text=True, timeout=wait_seconds)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
         return None
+    except OSError:
+        return NOT_SHOWN
+    # notify-send fails when no notification server is running
+    if result.returncode != 0:
+        return NOT_SHOWN
     chosen = result.stdout.strip()
     if not chosen:
         return None

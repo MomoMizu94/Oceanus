@@ -23,6 +23,10 @@ def parse_report_markdown(markdown: str, *, images: bool = False, linkify: bool 
     parser.enable("table")
     if linkify:
         parser.enable("linkify")
+    else:
+        # Addresses in angle brackets and links defined on their own line skip the
+        # check too, so they stay plain text as well
+        parser.disable(["autolink", "reference"])
     if not images:
         parser.disable("image")
 

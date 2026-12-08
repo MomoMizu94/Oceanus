@@ -69,7 +69,7 @@ def main() -> None:
             if outcome in ("failed", "collect failed"):
                 sys.exit(1)
         elif arguments.step == "install-timer":
-            for path in install_timer(arguments.name, settings.schedule):
+            for path in install_timer(arguments.name, settings.schedule, arguments.settings):
                 say(f"Wrote {path}")
             say(f"The timer is on. See it with: systemctl --user list-timers oceanus-digest-{arguments.name}.timer")
         elif arguments.step == "remove-timer":

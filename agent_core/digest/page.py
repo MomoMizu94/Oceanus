@@ -6,6 +6,7 @@
 # The fonts are named, not downloaded. A computer without them uses the fallbacks.
 from html import escape
 import json
+import math
 
 from agent_core.report_markdown import parse_report_markdown
 
@@ -190,7 +191,11 @@ def format_number(value: float) -> str:
         return f"{value:,.0f}"
     if size >= 10:
         return f"{value:,.2f}"
-    return f"{value:.4f}"
+    if size == 0 or size >= 0.01:
+        return f"{value:.4f}"
+    # A tiny price, such as 0.00001230, keeps four digits after its leading zeros
+    leading_zeros = -math.floor(math.log10(size))
+    return f"{value:.{leading_zeros + 3}f}"
 
 
 def format_percent(change: float) -> str:
@@ -423,7 +428,8 @@ def render_report_body(report_markdown: str) -> str:
 
 def split_title(markdown_title: str) -> tuple[str, str]:
     """ Split "Evening digest, Tuesday December 08 2026" into the name and the date """
-    name, separator, date = markdown_title.partition(", ")
+    # The date comes after the last comma, so a title may hold commas of its own
+    name, separator, date = markdown_title.rpartition(", ")
     if not separator:
         return markdown_title, ""
     return name, date

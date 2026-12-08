@@ -12,7 +12,7 @@ from pathlib import Path
 
 from agent_core.chat_reply import ModelConnectionError
 from agent_core.digest.gpu import card_has_room
-from agent_core.digest.notify import notify
+from agent_core.digest.notify import NOT_SHOWN, notify
 from agent_core.digest.settings import DigestSettings
 from agent_core.digest.snapshot import snapshot_path
 from agent_core.digest.steps import collect_step, open_in_browser, write_step
@@ -49,7 +49,9 @@ def seconds_until_midnight(now: datetime) -> int:
 
 def ask_to_write_anyway(title: str, reason: str, now: datetime, notify_user: Callable) -> bool:
     """ Ask with a notification that stays on screen, and say whether the user chose to write """
-    # Closing the notification without pressing a button counts as "Skip today"
+    # Closing the notification without pressing a button counts as "Skip today".
+    # When the question can't be shown at all, the report is written, because a slow
+    # report is better than one skipped without asking.
     wait = seconds_until_midnight(now)
     answer = notify_user(
         f"{title} is waiting for the graphics card",
@@ -58,7 +60,7 @@ def ask_to_write_anyway(title: str, reason: str, now: datetime, notify_user: Cal
         urgency="critical", actions={"write": "Write now", "skip": "Skip today"},
         expire_seconds=wait, wait_seconds=wait + 60,
     )
-    return answer == "write"
+    return answer in ("write", NOT_SHOWN)
 
 
 def tick(
@@ -95,10 +97,9 @@ def tick(
             say(f"Too late to collect today. Collecting ends at {schedule.ask_at}.")
             return "too late"
         snapshot_file, worked = collect(name, settings, now, say=say)
+        # Collecting removes a snapshot where no source worked, so the next run tries again
         if worked == 0:
-            # Without the file, the next run tries again instead of writing from nothing
-            snapshot_file.unlink(missing_ok=True)
-            say("No source worked. The next run tries again.")
+            say("The next run tries again.")
             return "collect failed"
 
     if now.time() < clock_time(schedule.write_from):
@@ -106,7 +107,7 @@ def tick(
         return "collected"
 
     model = settings.model or choose_model(settings)
-    has_room, reason = room(schedule.min_free_gpu_gb, model)
+    has_room, reason = room(schedule.min_free_gpu_gb)
     if not has_room:
         if now.time() < clock_time(schedule.ask_at):
             say(f"Waiting for the graphics card: {reason}.")

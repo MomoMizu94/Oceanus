@@ -82,6 +82,11 @@ def collect_step(
     for line in describe_snapshot(snapshot):
         say(line)
     worked, failed = count_problems(snapshot)
+    if worked == 0:
+        # A snapshot with nothing in it would be written up as if it were today's news
+        path.unlink(missing_ok=True)
+        say(f"No source worked, so nothing was saved. {failed} failed.")
+        return path, worked
     say(f"Saved {path}. {worked} sources worked, {failed} failed.")
     return path, worked
 
