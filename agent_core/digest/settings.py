@@ -7,11 +7,13 @@ from pathlib import Path
 import re
 import tomllib
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 
 DIGEST_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
 CURRENCY_PAIR_PATTERN = re.compile(r"^[A-Z]{3}/[A-Z]{3}$")
+# A time of day such as "17:45"
+CLOCK_TIME_PATTERN = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 # Ticker symbols such as "SPY", "BRK.B" or "BTC/USD"
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9./-]{0,19}$")
 
@@ -81,6 +83,32 @@ class WatchSettings(StrictSettings):
         return symbol
 
 
+class ScheduleSettings(StrictSettings):
+    # Times of day in the computer's own time zone, on weekdays.
+    # Collecting needs no graphics card, so it runs at a fixed time.
+    collect_at: str = "17:45"
+    # From this time, the report is written as soon as the card has room
+    write_from: str = "18:00"
+    # If the card is still busy at this time, a notification asks whether to write anyway
+    ask_at: str = "21:00"
+    # Free graphics memory, in GB, that the model needs. Without it, the card isn't checked.
+    min_free_gpu_gb: float | None = Field(None, gt=0, le=1000)
+
+    @field_validator("collect_at", "write_from", "ask_at")
+    @classmethod
+    def check_time(cls, value: str) -> str:
+        if not CLOCK_TIME_PATTERN.match(value):
+            raise ValueError(f"{value!r} isn't a time such as \"17:45\"")
+        return value
+
+    @model_validator(mode="after")
+    def check_order(self):
+        # Zero-padded "HH:MM" texts sort in time order
+        if not self.collect_at <= self.write_from <= self.ask_at:
+            raise ValueError("the times must be in order: collect_at, then write_from, then ask_at")
+        return self
+
+
 class DigestSettings(StrictSettings):
     title: str = Field(min_length=1, max_length=100)
     output_folder: str = Field(min_length=1)
@@ -99,6 +127,8 @@ class DigestSettings(StrictSettings):
     # The model that writes the report, such as "ollama_chat/<name>".
     # Without it, the local model marked as preferred writes it.
     model: str | None = Field(None, min_length=1)
+    # When the scheduled run collects, writes and asks. Only the timer uses it.
+    schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
 
     def output_path(self) -> Path:
         """ Return the output folder with ~ expanded """

@@ -34,3 +34,11 @@ days = 10
 # [[watchlist]]
 # symbol = "SPY"
 # label = "S&P 500 (via SPY)"
+
+# The weekday timer. Turn it on with: python -m agent_core.digest install-timer market
+# Times are in the computer's own time zone. Changing them needs install-timer again.
+# [schedule]
+# collect_at = "17:45"      # fetch the sources, no graphics card needed
+# write_from = "18:00"      # from here, write as soon as the card has room
+# ask_at = "21:00"          # if the card is still busy, a notification asks
+# min_free_gpu_gb = 24      # free card memory the model needs. Leave it out to skip the check.
