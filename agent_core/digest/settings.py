@@ -93,6 +93,9 @@ class DigestSettings(StrictSettings):
     watchlist: list[WatchSettings] = Field(default_factory=list, max_length=20)
     # How many trading days each watchlist chart shows
     chart_days: int = Field(30, ge=5, le=120)
+    # Charts for companies and funds the report mentions, at most this many. 0 turns them off.
+    # They need the TWELVE_DATA_API_KEY variable too.
+    mention_charts: int = Field(6, ge=0, le=10)
     # The model that writes the report, such as "ollama_chat/<name>".
     # Without it, the local model marked as preferred writes it.
     model: str | None = Field(None, min_length=1)

@@ -27,6 +27,7 @@ body { margin: 0; background: Canvas; color: var(--text);
        font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }
 h1 { font-size: 1.7rem; margin: 0 0 4px; }
+h3 { font-size: 1.05rem; margin: 24px 0 10px; }
 h2 { font-size: 1.25rem; margin: 36px 0 10px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 a { color: var(--accent); }
 .subtitle { color: var(--muted); margin: 0 0 24px; }
@@ -220,6 +221,16 @@ def build_cards(snapshot: dict) -> tuple[list[str], list[str]]:
     return cards, notes
 
 
+def mention_cards(mentions: dict | None) -> tuple[list[str], list[str]]:
+    """ Return cards for what the report mentions, and notes about symbols left out """
+    if mentions is None:
+        return [], []
+    cards = []
+    for entry in mentions["series"]:
+        cards.append(chart_card(entry["label"], f"{entry['symbol']} · Twelve Data", entry["points"]))
+    return cards, list(mentions["notes"])
+
+
 def render_report_body(report_markdown: str) -> str:
     """ Turn the report's Markdown into HTML, with links that open in a new tab """
     # Bare web addresses stay plain text. Only [text](address) links were checked
@@ -239,8 +250,9 @@ def render_report_body(report_markdown: str) -> str:
     return parser.renderer.render(tokens, parser.options, environment)
 
 
-def build_page(report_markdown: str, snapshot: dict) -> str:
+def build_page(report_markdown: str, snapshot: dict, mentions: dict | None = None) -> str:
     """ Return the whole web page for one report """
+    # mentions holds charts for what the report talks about, or None when they're off
     lines = report_markdown.splitlines()
     title = snapshot["title"]
     # The Markdown starts with the title, which the page shows in its own header
@@ -249,13 +261,22 @@ def build_page(report_markdown: str, snapshot: dict) -> str:
         lines = lines[1:]
     body = render_report_body("\n".join(lines))
     cards, notes = build_cards(snapshot)
+    mentioned, mention_notes = mention_cards(mentions)
+
+    mention_section = ""
+    if mentioned or mention_notes:
+        mention_note_html = "".join(f'<p class="note">{escape(note)}</p>' for note in mention_notes)
+        mention_section = (
+            "<h3>Mentioned in the report</h3>"
+            f'<div class="cards">{"".join(mentioned)}</div>{mention_note_html}'
+        )
 
     chart_section = ""
-    if cards or notes:
+    if cards or notes or mention_section:
         note_html = "".join(f'<p class="note">{escape(note)}</p>' for note in notes)
         chart_section = (
             "<h2>At a glance</h2>"
-            f'<div class="cards">{"".join(cards)}</div>{note_html}'
+            f'<div class="cards">{"".join(cards)}</div>{note_html}{mention_section}'
             '<p class="note">Hover over a chart to see each day. 1d is the change from the day before. '
             "A number of days such as 30d is the change over the whole chart. Stock and fund prices "
             "come from Twelve Data, exchange rates from the European Central Bank.</p>"

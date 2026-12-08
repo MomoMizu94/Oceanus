@@ -20,6 +20,8 @@ ECB_RATES_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist-90d.xm
 COINGECKO_PRICE_URL = "https://api.coingecko.com/api/v3/simple/price"
 # Twelve Data's daily prices. The free plan covers US stocks and ETFs, currencies and crypto.
 TWELVE_DATA_SERIES_URL = "https://api.twelvedata.com/time_series"
+# Finds a symbol's listings with their names. One request, like a price series.
+TWELVE_DATA_SEARCH_URL = "https://api.twelvedata.com/symbol_search"
 TWELVE_DATA_KEY_VARIABLE = "TWELVE_DATA_API_KEY"
 # The free plan allows 8 requests a minute
 TWELVE_DATA_REQUESTS_PER_MINUTE = 8
@@ -339,3 +341,28 @@ def parse_time_series(data: bytes) -> dict:
         "type": meta.get("type"),
         "points": points,
     }
+
+
+def symbol_search_url(symbol: str) -> str:
+    """ Return the Twelve Data address that lists a symbol's listings """
+    return f"{TWELVE_DATA_SEARCH_URL}?{urlencode({'symbol': symbol, 'outputsize': 30})}"
+
+
+def parse_us_listing(data: bytes, symbol: str) -> dict:
+    """ Return the name and type of a symbol's US listing, from Twelve Data's search answer """
+    try:
+        answer = json.loads(data)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"Twelve Data's answer isn't JSON: {error}") from None
+    if not isinstance(answer, dict) or answer.get("status") == "error":
+        message = str(answer.get("message", "no reason given") if isinstance(answer, dict) else "")[:200]
+        raise ValueError(f"Twelve Data refused: {message}")
+    # The search is loose, so only an exact symbol counts.
+    # Coins such as SOL/USD have no country, and the rest must be listed in the US.
+    for listing in answer.get("data") or []:
+        if not isinstance(listing, dict) or listing.get("symbol") != symbol:
+            continue
+        kind = str(listing.get("instrument_type", ""))
+        if listing.get("country") == "United States" or kind == "Digital Currency":
+            return {"name": str(listing.get("instrument_name", symbol)), "type": kind}
+    raise ValueError(f"{symbol} has no US listing at Twelve Data")

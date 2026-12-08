@@ -13,6 +13,7 @@ from agent_core.digest.settings import DigestSettings, load_digest_settings
 from agent_core.digest.snapshot import (
     collect_snapshot, count_problems, load_snapshot, save_snapshot, snapshot_path, write_text_safely,
 )
+from agent_core.digest.mentions import chart_mentions
 from agent_core.digest.page import build_page
 from agent_core.digest.writer import choose_model, report_path, write_report
 from agent_core.chat_reply import ModelConnectionError
@@ -82,9 +83,16 @@ def run_write(name: str, settings: DigestSettings, snapshot_file: Path, model: s
     date = datetime.fromisoformat(snapshot["collected_at"]).date().isoformat()
     path = report_path(name, settings, date)
     write_text_safely(report, path)
+    print("Looking up charts for what the report mentions...", flush=True)
+    mentions = chart_mentions(report, settings, snapshot, model=model)
+    if mentions is not None:
+        for entry in mentions["series"]:
+            print(f"Chart: {entry['label']} ({entry['symbol']})")
+        for note in mentions["notes"]:
+            print(note)
     # The web page sits next to the Markdown, with the same name
     page_path = path.with_suffix(".html")
-    write_text_safely(build_page(report, snapshot), page_path)
+    write_text_safely(build_page(report, snapshot, mentions), page_path)
     print(f"Saved {path} and {page_path.name}.")
     return page_path
 

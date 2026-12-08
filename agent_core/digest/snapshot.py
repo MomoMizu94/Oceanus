@@ -33,25 +33,42 @@ def news_cutoff(now: datetime, max_age_hours: int) -> datetime:
     return now - timedelta(hours=hours)
 
 
+class MinuteLimit:
+    """ Keep requests to Twelve Data within its limit of 8 a minute """
+
+    def __init__(self, sleep: Callable[[float], None]):
+        self.sleep = sleep
+        self.requests = 0
+
+    def before_request(self) -> None:
+        """ Wait for the next minute when this minute's 8 requests are used """
+        if self.requests and self.requests % TWELVE_DATA_REQUESTS_PER_MINUTE == 0:
+            self.sleep(RATE_LIMIT_PAUSE_SECONDS)
+        self.requests += 1
+
+
+def fetch_price_series(symbol: str, label: str, days: int, *, key: str, fetch: Callable[..., bytes]) -> dict:
+    """ Fetch one symbol's daily prices, and say why when there are none """
+    entry = {"symbol": symbol, "label": label}
+    try:
+        data = fetch(time_series_url(symbol, days), headers=twelve_data_headers(key), keep_error_answers=True)
+        entry.update(parse_time_series(data))
+        entry["status"] = "ok"
+    except ValueError as error:
+        entry["status"] = "failed"
+        entry["error"] = str(error)
+    return entry
+
+
 def collect_price_series(
         symbols: list[tuple[str, str]], days: int, *, key: str,
-        fetch: Callable[..., bytes], sleep: Callable[[float], None],
+        fetch: Callable[..., bytes], limit: MinuteLimit,
 ) -> list[dict]:
     """ Fetch daily prices for each (symbol, label), within Twelve Data's minute limit """
     series = []
-    for index, (symbol, label) in enumerate(symbols):
-        # After every 8 requests, wait for the next minute
-        if index and index % TWELVE_DATA_REQUESTS_PER_MINUTE == 0:
-            sleep(RATE_LIMIT_PAUSE_SECONDS)
-        entry = {"symbol": symbol, "label": label}
-        try:
-            data = fetch(time_series_url(symbol, days), headers=twelve_data_headers(key), keep_error_answers=True)
-            entry.update(parse_time_series(data))
-            entry["status"] = "ok"
-        except ValueError as error:
-            entry["status"] = "failed"
-            entry["error"] = str(error)
-        series.append(entry)
+    for symbol, label in symbols:
+        limit.before_request()
+        series.append(fetch_price_series(symbol, label, days, key=key, fetch=fetch))
     return series
 
 
@@ -67,7 +84,8 @@ def collect_watchlist(
         watchlist["error"] = f"{TWELVE_DATA_KEY_VARIABLE} isn't set"
         return watchlist
     symbols = [(item.symbol, item.label) for item in settings.watchlist]
-    watchlist["series"] = collect_price_series(symbols, settings.chart_days, key=key, fetch=fetch, sleep=sleep)
+    limit = MinuteLimit(sleep)
+    watchlist["series"] = collect_price_series(symbols, settings.chart_days, key=key, fetch=fetch, limit=limit)
     worked = any(entry["status"] == "ok" for entry in watchlist["series"])
     watchlist["status"] = "ok" if worked else "failed"
     if not worked:
