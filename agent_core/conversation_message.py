@@ -22,9 +22,10 @@ class ConversationMessage(Vertical):
     }
 
     DEFAULT_CSS = """
+    /* Entries keep a blank line around them. Tool rows have none, so a run of tools reads as one group. */
     ConversationMessage {
         height: auto;
-        margin: 0 0 1 0;
+        margin: 1 0;
         padding: 0 1;
         border: none;
         color: $foreground;
@@ -40,6 +41,11 @@ class ConversationMessage(Vertical):
 
     ConversationMessage Markdown.message-body {
         padding: 0;
+    }
+
+    /* The entry's own margin already leaves a blank line after a reply */
+    ConversationMessage Markdown.message-body > MarkdownBlock:last-child {
+        margin-bottom: 0;
     }
 
     ConversationMessage Markdown MarkdownBlock > .strong {
@@ -66,10 +72,19 @@ class ConversationMessage(Vertical):
         color: $text-accent;
     }
 
-    ConversationMessage.status .message-body,
-    ConversationMessage.notice .message-body,
     ConversationMessage.error .message-body {
         margin-left: 2;
+    }
+
+    /* Notes from Oceanus itself line up with the tool rows' titles.
+       They use the purple of Oceanus's frames, so they don't read as the agent talking. */
+    ConversationMessage.status,
+    ConversationMessage.notice {
+        padding-left: 4;
+    }
+
+    ConversationMessage.tool {
+        margin: 0;
     }
 
     ConversationMessage.tool .message-body {
@@ -79,7 +94,7 @@ class ConversationMessage(Vertical):
 
     ConversationMessage.status .message-body,
     ConversationMessage.notice .message-body {
-        color: $foreground-muted;
+        color: $text-primary;
     }
 
     ConversationMessage.error .message-heading {
@@ -143,8 +158,13 @@ class ConversationMessage(Vertical):
             with Collapsible(title=escape(self.heading), collapsed=True, classes="tool-details") as details:
                 details.can_focus_children = False
                 yield LiteralMessageBody(self.text)
-        elif self.heading in ("You", "Agent", "Status", "Notice"):
-            marker = "›" if self.has_class("user") else "•"
+        elif self.heading in ("Status", "Notice"):
+            # Notes have no mark. Their color sets them apart.
+            yield self.body_widget()
+        elif self.heading in ("You", "Agent"):
+            marker = "•"
+            if self.has_class("user"):
+                marker = "›"
             with Horizontal(classes="speaker-line"):
                 yield Static(marker, classes="message-heading", markup=False)
                 yield self.body_widget()

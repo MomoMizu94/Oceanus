@@ -15,6 +15,7 @@ from threading import Event
 from copy import deepcopy
 from datetime import datetime
 import asyncio
+import json
 import secrets
 from http.client import HTTPException
 
@@ -41,6 +42,8 @@ from agent_core.tools.registry import CORE_TOOLS, TOOL_REGISTRY
 from agent_core.web_approval_screen import WebApprovalScreen
 from agent_core.fetch_approval_screen import FetchApprovalScreen
 from agent_core.conversation_message import ConversationMessage
+from agent_core.activity_line import ActivityLine
+from agent_core.tool_progress import describe_tool_call
 from agent_core.streamed_reply import PieceBuffer, StreamedReply
 from agent_core.user_settings import load_settings, save_setting
 from agent_core.image_preview import ImagePreview
@@ -57,6 +60,16 @@ from agent_core.digest.settings import load_digest_settings
 from agent_core.digest.steps import collect_step, digest_names, open_in_browser, stop_if_cancelled, write_step
 from agent_core.model_client import ModelResponseError
 from agent_core.tools.image_generation import generate_image_for_user
+
+
+def saved_tool_heading(function: dict) -> str:
+    """ Return the row title for a tool call in a saved conversation, such as "Read notes.txt" """
+    # Saved calls keep their arguments as JSON text. Damaged text leaves only the tool's name.
+    try:
+        arguments = json.loads(function.get("arguments") or "{}")
+    except (TypeError, ValueError):
+        arguments = {}
+    return describe_tool_call(function["name"], arguments, finished=True)
 
 
 class OceanusApp(App, inherit_bindings=False):
@@ -100,18 +113,27 @@ class OceanusApp(App, inherit_bindings=False):
         width: 1fr; height: auto; min-height: 1; max-height: 6;
         padding: 0; border: none; background: $surface;
     }
+    /* The controls read as one status line: each part as wide as its text, without arrows */
     #model-controls { height: 1; margin: 0 1; }
-    #model-controls Select { height: 1; }
+    #model-controls Select { height: 1; width: auto; margin-right: 1; }
     #model-controls SelectCurrent {
-        border: none; background: transparent; padding: 0 1;
+        border: none; background: transparent; padding: 0 1; width: auto;
     }
-    #model-controls Select:focus > SelectCurrent { background: $panel; }
-    #model-controls SelectOverlay { min-width: 32; constrain: inside inside; }
-    #model-select { width: 3fr; color: $text-accent; }
-    #reasoning-select { width: 2fr; }
-    #permission-select { width: 2fr; color: $accent; }
-    #turn-select { width: 14; }
-    #image-select { width: 19; }
+    #model-controls SelectCurrent .arrow { display: none; }
+    /* Hovering or focusing a part shows that it opens a list */
+    #model-controls Select:focus > SelectCurrent,
+    #model-controls Select:hover > SelectCurrent { background: $panel; }
+    /* The row is one line high, so a label that wrapped would hide its end */
+    #model-controls SelectCurrent #label { width: auto; text-wrap: nowrap; text-overflow: ellipsis; }
+    /* An open list has room for long model names, framed so it stands apart from the prompt */
+    #model-controls SelectOverlay {
+        width: 44; constrain: inside inside; text-style: none;
+        border: round $primary; background: $panel;
+    }
+    /* The model name takes the space the settings leave, and ends with "…" when there isn't enough */
+    #model-controls #model-select { color: $text-accent; text-style: bold; width: 1fr; }
+    #model-select SelectCurrent, #model-select SelectCurrent #label { max-width: 100%; }
+    #permission-select { color: $accent; }
     Screen.-narrow #model-controls {
         layout: grid; height: 3; grid-size: 2 3; grid-columns: 1fr 1fr; grid-rows: 1 1 1;
     }
@@ -120,29 +142,29 @@ class OceanusApp(App, inherit_bindings=False):
     #command-menu {
         display: none; dock: bottom; height: auto; max-height: 100%; margin: 0 1;
         padding: 0 1; border: none; background: $panel;
+        text-wrap: nowrap; text-overflow: ellipsis;
     }
+    /* Every dialog: one frame, then a plain bold title as its first line */
     ModalScreen > Vertical > Static:first-child {
-        border-left: thick $primary;
-        padding-left: 1;
-        margin-bottom: 2;
+        margin-bottom: 1;
         color: $text-accent;
         text-style: bold;
-    }
-
-    ModalScreen > Vertical > VerticalScroll {
-        padding: 0 1;
     }
 
     ModalScreen > Vertical > VerticalScroll > Static {
         margin-bottom: 1;
     }
 
-    ModalScreen > Vertical > OptionList {
-        margin: 1 0;
+    /* Lists inside a dialog have no frame of their own, so frames never nest */
+    ModalScreen > Vertical > OptionList,
+    ModalScreen > Vertical > OptionList:focus {
+        border: none;
+        padding: 0;
+        background: $surface;
     }
 
     ModalScreen > Vertical > OptionList > .option-list--option {
-        padding: 0 1 1 1;
+        padding: 0 1;
     }
 
     ModalScreen.-short > Vertical {
@@ -174,6 +196,10 @@ class OceanusApp(App, inherit_bindings=False):
 
         self.model = DEFAULT_MODEL
         self.busy = False
+        # The tool call that's running now, and the title its row gets when it finishes.
+        # Only the task's thread changes these.
+        self.running_tool_description: str | None = None
+        self.tool_row_title: str | None = None
         self.command_selector: Select | None = None
         self.draft_dollar_count = 0
         self.cancel_event = Event()
@@ -211,7 +237,7 @@ class OceanusApp(App, inherit_bindings=False):
             with VerticalScroll(id="conversation", classes="opening"):
                 yield GreetingPortrait()
             yield CommandMenu(id="command-menu")
-        yield Static("", id="activity", markup=False)
+        yield ActivityLine(id="activity")
         with VerticalScroll(id="pending-prompts") as pending:
             pending.border_title = "Queued"
             yield Static("", id="pending-text", markup=False)
@@ -252,7 +278,7 @@ class OceanusApp(App, inherit_bindings=False):
             self.notify("Could not list Ollama models. Only GPT-4.1 is listed.", severity="warning")
 
         local_options = [
-            (f"{name} - Ollama", f"ollama_chat/{name}")
+            (name, f"ollama_chat/{name}")
             for name in names
         ]
         selector.set_options(
@@ -365,18 +391,35 @@ class OceanusApp(App, inherit_bindings=False):
             return
         menu = editor.command_menu
         draft = editor.text
-        skill_prefix = re.fullmatch(r"\$(?:[a-z][a-z0-9_-]*)?", draft)
-        opening_skills = skill_prefix is not None and (menu.skill_prefix is None or not menu.display)
+        word = editor.skill_word_at_cursor()
+        opening_skills = word is not None and (menu.skill_prefix is None or not menu.display)
         dollar_count = draft.count("$")
         if dollar_count > self.draft_dollar_count or opening_skills:
             menu.skill_catalog = None
             menu.load_skills()
         self.draft_dollar_count = dollar_count
         editor.highlight_tokens(menu.skill_names)
+        self.update_prompt_menu(editor)
+
+    def on_text_area_selection_changed(self, event: TextArea.SelectionChanged) -> None:
+        # Moving the cursor away from a $skill word closes its list, and moving back opens it
+        editor = event.text_area
+        if isinstance(editor, PromptEditor) and editor.command_menu is not None:
+            self.update_prompt_menu(editor)
+
+    def update_prompt_menu(self, editor: PromptEditor) -> None:
+        """ Show the commands for a draft like "/mo", or the skills for the $word at the cursor """
+        menu = editor.command_menu
+        draft = editor.text
+        # Commands only work as the whole draft. Skills can be named anywhere in it.
+        word = editor.skill_word_at_cursor()
         if re.fullmatch(r"/[a-z]*", draft):
             menu.show_matches(draft[1:], self.command_descriptions())
-        elif skill_prefix:
-            menu.show_skill_matches(draft[1:])
+        elif word is not None:
+            typed = word[2]
+            # Typing more letters filters the list. Opening it again starts from the top.
+            if not menu.display or menu.skill_prefix != typed:
+                menu.show_skill_matches(typed)
         else:
             menu.display = False
 
@@ -530,7 +573,7 @@ class OceanusApp(App, inherit_bindings=False):
         # The request is shown here but isn't added to the conversation the chat model reads
         self.write_user_message(f"/image {request}")
         self.query_one(PromptEditor).placeholder = "Queue a follow-up"
-        self.query_one("#activity", Static).update("Drawing…")
+        self.query_one(ActivityLine).start("Drawing…")
         self.run_image_command(request, self.model, permission_mode, image_profile)
 
     def image_approval(self, permission_mode: PermissionMode, action: str, ask_user, *arguments) -> bool:
@@ -579,7 +622,7 @@ class OceanusApp(App, inherit_bindings=False):
             self.write_message(error, kind="error")
         else:
             # A tool message with a path shows the picture's preview
-            self.write_message(result, kind="tool", heading="generate_image")
+            self.write_message(result, kind="tool", heading="Drew a picture")
         # No conversation changed, so finish_task only unlocks the editor and sends queued messages
         self.finish_task(None, None, failed=error is not None)
 
@@ -606,7 +649,7 @@ class OceanusApp(App, inherit_bindings=False):
         self.sub_title = f"{self.model} | Writing the {name} digest..."
         self.write_user_message(f"/digest {name}")
         self.query_one(PromptEditor).placeholder = "Queue a follow-up"
-        self.query_one("#activity", Static).update("Collecting…")
+        self.query_one(ActivityLine).start("Collecting…")
         self.run_digest_command(name, settings)
 
     @work(thread=True)
@@ -647,7 +690,7 @@ class OceanusApp(App, inherit_bindings=False):
             text = f"Saved {page}, with the Markdown copy next to it."
             if open_in_browser(page):
                 text += " It's opening in your browser."
-            self.write_message(text, kind="tool", heading="digest")
+            self.write_message(text, kind="tool", heading="Wrote the digest")
         # No conversation changed, so finish_task only unlocks the editor and sends queued messages
         self.finish_task(None, None, failed=error is not None)
 
@@ -682,7 +725,7 @@ class OceanusApp(App, inherit_bindings=False):
         for message in messages:
             self.write_user_message(message["content"], message.get("attachments"))
         self.query_one(PromptEditor).placeholder = "Queue a follow-up"
-        self.query_one("#activity", Static).update("Working…")
+        self.query_one(ActivityLine).start("Working…")
 
         latest = messages[-1]
         self.run_task(
@@ -700,6 +743,10 @@ class OceanusApp(App, inherit_bindings=False):
         if message.startswith("Agent: "):
             text = message.removeprefix("Agent: ")
             self.call_from_thread(self.write_message, text, kind="assistant")
+        elif message.startswith("Progress: "):
+            # This sums up the last few tool calls for the model.
+            # Their rows are already on screen, so the app doesn't repeat them.
+            return
         elif message.startswith(("This is model turn: ", "Running tool: ")):
             activity = message.removeprefix("This is model turn: ")
             if activity != message:
@@ -747,17 +794,31 @@ class OceanusApp(App, inherit_bindings=False):
     def show_activity(self, message: str) -> None:
         self.query_one("#activity", Static).update(message)
 
+    def report_tool_start(self, tool_name: str, arguments) -> None:
+        """ Say which tool runs now, from the task's thread """
+        self.running_tool_description = describe_tool_call(tool_name, arguments)
+        # The row added when the tool finishes uses the past tense, such as "Read notes.txt"
+        self.tool_row_title = describe_tool_call(tool_name, arguments, finished=True)
+        self.call_from_thread(self.show_activity, self.running_tool_description)
+
     def report_tool_result(self, tool_name: str, result: str) -> None:
+        # A tool that was refused never started, so its row shows the tool's own name
+        heading = self.tool_row_title or tool_name
+        self.tool_row_title = None
+        self.running_tool_description = None
         self.call_from_thread(
             self.write_message,
             result,
             kind="tool",
-            heading=tool_name,
+            heading=heading,
         )
 
     def report_tool_status(self, tool_name: str, status: str) -> None:
+        # The loop reports the status just before the result.
+        # A failed call's row says so in its title, such as "Reading notes.txt: error".
         if status != "success":
-            self.call_from_thread(self.write_message, f"{tool_name} · {status}", kind="status")
+            attempt = self.running_tool_description or tool_name
+            self.tool_row_title = f"{attempt}: {status}"
 
     def request_file_approval(self, operation: str, path: str) -> bool:
         # Schedules show_file_approval to the UI thread
@@ -950,6 +1011,7 @@ class OceanusApp(App, inherit_bindings=False):
                 on_approval=self.request_approval,
                 on_file_approval=self.request_file_approval,
                 on_tool_result=self.report_tool_result,
+                on_tool_start=self.report_tool_start,
                 should_cancel=self.cancel_event.is_set,
                 followups_waiting=self.followup_event.is_set,
                 on_tool_status=self.report_tool_status,
@@ -1042,15 +1104,15 @@ class OceanusApp(App, inherit_bindings=False):
 
         task_input = self.query_one("#task-input", PromptEditor)
         task_input.placeholder = "Ask Oceanus anything"
-        activity = self.query_one("#activity", Static)
+        activity = self.query_one(ActivityLine)
         if self.checkpoint_failed.is_set():
-            activity.update("Conversation unsaved. Fix the storage issue, then type /save to retry.")
+            activity.stop("Conversation unsaved. Fix the storage issue, then type /save to retry.")
             task_input.command_names.add("save")
             task_input.highlight_tokens(self.query_one(CommandMenu).skill_names)
             if re.fullmatch(r"/[a-z]*", task_input.text):
                 self.query_one(CommandMenu).show_matches(task_input.text[1:], self.command_descriptions())
         else:
-            activity.update("")
+            activity.stop()
         task_input.disabled = False
         task_input.focus()
 
@@ -1217,22 +1279,22 @@ class OceanusApp(App, inherit_bindings=False):
         self.request_previews.clear()
 
         # Display saved content without changing the model's history
-        tool_names = {}
+        tool_headings = {}
         for message in history:
             role = message.get("role")
             content = message.get("content")
             if role == "assistant":
-                tool_names.clear()
+                tool_headings.clear()
                 for call in message.get("tool_calls") or []:
                     function = call.get("function")
                     if isinstance(function, dict) and isinstance(function.get("name"), str):
-                        tool_names[call["id"]] = function["name"]
+                        tool_headings[call["id"]] = saved_tool_heading(function)
             if isinstance(content, str):
                 if role == "user":
                     self.write_user_message(content, message.get("attachments"))
                 elif role == "tool":
-                    name = tool_names.get(message.get("tool_call_id"))
-                    self.write_message(content, kind=role, heading=name)
+                    heading = tool_headings.get(message.get("tool_call_id"))
+                    self.write_message(content, kind=role, heading=heading)
                 elif role == "assistant":
                     self.write_saved_thinking(message)
                     self.write_message(content, kind=role)

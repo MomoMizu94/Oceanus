@@ -1,5 +1,6 @@
 from copy import deepcopy
 import asyncio
+import re
 
 from rich.text import Text
 from textual.widgets import TextArea
@@ -157,12 +158,40 @@ class PromptEditor(TextArea):
             self.insert(f"${name}{separator}", (0, 0))
         self.focus()
 
+    def skill_word_at_cursor(self) -> tuple[int, int, str] | None:
+        """ Return the row, column and typed name of the $skill word being written """
+        # A draft that is only "$" or one "$word" counts wherever the cursor is.
+        # A bare "$" opens the list before the first letter.
+        whole_draft = re.fullmatch(r"\$([a-z][a-z0-9_-]*)?", self.text)
+        if whole_draft is not None:
+            return 0, 0, whole_draft.group(1) or ""
+        # Elsewhere the word must end at the cursor and a letter must follow the "$".
+        # So a price such as "Price: $" doesn't open the list.
+        row, column = self.cursor_location
+        # skill_mentions() skips code blocks and `inline code`, so a "$" in code never opens the list
+        for mention_row, start, name in skill_mentions(self.document.lines):
+            if mention_row == row and start + 1 + len(name) == column:
+                return mention_row, start, name
+        return None
+
     def complete_skill(self, name: str) -> None:
         if self.disabled or self.read_only or self.paste_pending:
             return
-        if self.text.startswith("$") and name.startswith(self.text[1:]):
-            self.replace(f"${name} ", (0, 0), (0, len(self.text)), maintain_selection_offset=False)
-            self.focus()
+        word = self.skill_word_at_cursor()
+        if word is None:
+            return
+        row, start, typed = word
+        if not name.startswith(typed):
+            return
+        end = (row, start + 1 + len(typed))
+        # Add a space after the name, unless one already follows it
+        line = self.document.lines[row]
+        next_character = line[end[1]:end[1] + 1]
+        completion = f"${name}"
+        if not next_character.isspace():
+            completion += " "
+        self.replace(completion, (row, start), end, maintain_selection_offset=False)
+        self.focus()
 
     def action_paste_image(self) -> None:
         if self.disabled or self.read_only or self.paste_pending:
@@ -186,8 +215,10 @@ class PromptEditor(TextArea):
 
     def on_key(self, event: Key) -> None:
         menu = self.command_menu
+        word = self.skill_word_at_cursor()
+        typed = word[2] if word is not None else None
         if (menu is not None and menu.display and menu.skill_prefix is not None
-                and self.text == "$" + menu.skill_prefix and event.key in ("enter", "tab")):
+                and typed == menu.skill_prefix and event.key in ("enter", "tab")):
             name = menu.selection_name()
             if name or menu.skill_catalog is None or self.text == "$" or event.key == "tab":
                 event.stop()
