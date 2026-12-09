@@ -5,6 +5,7 @@
 # A cancelled step raises InterruptedError, the same error a cancelled model request raises.
 from collections.abc import Callable
 from datetime import datetime
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -122,14 +123,38 @@ def write_step(
     return page_path
 
 
+# How long to wait for systemd-run to start the browser in its own unit
+BROWSER_START_SECONDS = 30
+
+
 def open_in_browser(path: Path) -> bool:
     """ Open a saved page in the default browser, and say whether that could start """
     opener = shutil.which("xdg-open")
     if opener is None:
         return False
+    open_command = [opener, path.as_uri()]
+
+    # The digest timer runs inside a systemd service. When the service ends, systemd stops
+    # every program it started, so a browser started from here would close before it opened.
+    # systemd sets INVOCATION_ID for each service run. In that case, systemd-run starts the
+    # browser in a unit of its own, which outlives this service.
+    launcher = shutil.which("systemd-run")
+    if os.environ.get("INVOCATION_ID") and launcher is not None:
+        # KillMode=process keeps the browser running after xdg-open itself exits
+        command = [launcher, "--user", "--quiet", "--collect", "--property=KillMode=process", *open_command]
+        # Wait for systemd-run, because this service may end right after this function returns
+        try:
+            result = subprocess.run(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=BROWSER_START_SECONDS,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return result.returncode == 0
+
     # The browser's own messages go nowhere, so they can't mix into the terminal app's screen
     subprocess.Popen(
-        [opener, path.as_uri()], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        open_command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True,
     )
     return True

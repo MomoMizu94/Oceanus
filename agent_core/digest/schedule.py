@@ -140,5 +140,6 @@ def tick(
         expire_seconds=READY_NOTICE_SECONDS, wait_seconds=READY_NOTICE_SECONDS + 60,
     )
     if answer in ("open", "default"):
-        open_page(page)
+        if not open_page(page):
+            say(f"Couldn't open {page} in a browser.")
     return "written"
