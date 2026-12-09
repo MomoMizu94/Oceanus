@@ -3,7 +3,13 @@
 from copy import deepcopy
 
 
-MAX_OUTPUT_RECOVERY_ATTEMPTS = 1
+# The first cut-off reply is retried for one turn. A second one keeps the careful mode
+# for the rest of the task. A third one ends the task.
+MAX_OUTPUT_RECOVERY_ATTEMPTS = 2
+
+# After the first cut-off, later turns think at this lighter level instead of the default.
+# Light thinking still helps, and it's much less likely to run out of room again.
+REDUCED_REASONING = "low"
 
 RECOVERY_FINAL_GUIDANCE = """[Oceanus runtime] The tool budget is now exhausted. Reply to the user in text.
 Use confirmed file changes and test results to explain what works, how to use it,

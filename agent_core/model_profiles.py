@@ -36,6 +36,12 @@ BASIC_PROFILE = {
     # After a reply is cut off at the output limit: drop earlier thinking, turn thinking off,
     # and finish without tools on the last turn. This keeps Qwen from running out of room again.
     "careful_output_recovery": False,
+    # The most thinking tokens one reply may use. Past this, Oceanus stops the reply and
+    # retries the turn as if it had been cut off. None means no limit.
+    "thinking_budget_tokens": None,
+    # How many of the task's newest replies keep their thinking in a request. Older thinking,
+    # and all thinking from earlier tasks, is left out. None sends all of it.
+    "recent_thinking_turns": None,
     # The terminal app picks this model at startup when it's installed
     "preferred_at_startup": False,
     # True when Oceanus wrote this profile from its own estimate, so the values are untested
@@ -59,6 +65,8 @@ TESTED_PROFILES = {
         # Measured for Qwen's image reader, with some room to spare
         "image_token_reserve": 16_896,
         "careful_output_recovery": True,
+        # Ollama sends old thinking back to Qwen, and over a long task it filled the context
+        "recent_thinking_turns": 3,
         "preferred_at_startup": True,
         "note": "Tested values that come with Oceanus.",
     },
@@ -83,9 +91,13 @@ def check_profile_value(name: str, value) -> None:
     if name not in BASIC_PROFILE:
         known = ", ".join(BASIC_PROFILE)
         raise ValueError(f"{name} isn't a profile setting. Known settings: {known}")
-    if name in ("context_tokens", "output_tokens", "image_token_reserve"):
+    if name in ("context_tokens", "output_tokens", "image_token_reserve", "thinking_budget_tokens"):
         if value is not None:
             check_positive_whole_number(name, value)
+    elif name == "recent_thinking_turns":
+        # 0 is allowed and leaves out all earlier thinking
+        if value is not None and (type(value) is not int or value < 0):
+            raise ValueError("recent_thinking_turns must be null or a whole number of 0 or more")
     elif name == "note":
         if value is not None and not isinstance(value, str):
             raise ValueError("note must be text or null")

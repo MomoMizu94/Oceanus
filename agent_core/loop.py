@@ -19,10 +19,12 @@ from agent_core.tools.reddit import RedditLookupScope
 from agent_core.shell_sandbox import ShellSandboxError
 from agent_core.compaction_runtime import compact_before_request
 from agent_core.model_profiles import get_model_profile
+from agent_core.thinking_budget import ThinkingBudget, ThinkingBudgetExceededError
+from agent_core.thinking_history import trim_old_thinking
 from agent_core.turn_budget import build_turn_budget_request, remove_runtime_notes
 from agent_core.tool_progress import describe_tool_outcome
 from agent_core.output_recovery import (
-    MAX_OUTPUT_RECOVERY_ATTEMPTS, RECOVERY_FINAL_GUIDANCE, RECOVERY_STEP_GUIDANCE,
+    MAX_OUTPUT_RECOVERY_ATTEMPTS, RECOVERY_FINAL_GUIDANCE, RECOVERY_STEP_GUIDANCE, REDUCED_REASONING,
     build_recovery_request, qwen_recovery_context,
 )
 from agent_core.memory.recovery import CheckpointError, save_recovery_checkpoint
@@ -65,6 +67,7 @@ def run_agent(
         skill_loader: SkillLoader | None = None,
         image_profile: str = "",
         on_model_stream: Callable[[str, str], None] | None = None,
+        on_tool_start: Callable[[str, object], None] | None = None,
         ) -> str | None:
     """ Run one task and return the model's final answer """
     # It returns None instead when queued user messages should take over.
@@ -75,6 +78,7 @@ def run_agent(
     # on_model_stream(event, text) follows each reply as the model writes it.
     # The events are "start", then "thinking" and "content" pieces, then "end".
     # The text of "end" is "kept" for a whole reply, or "discarded" when it was cancelled, cut off or failed.
+    # on_tool_start(tool_name, arguments) runs just before a tool runs, after its arguments were checked.
 
     permission_mode = PermissionMode(permission_mode)
 
@@ -113,24 +117,39 @@ def run_agent(
 
     def request_reply(request_messages, request_tools):
         """ Ask the model for its next reply and report the reply's start and end """
-        if on_model_stream is None:
-            return call_model(
-                request_messages, model=model, allowed_tools=request_tools,
-                reasoning=request_reasoning, should_cancel=should_cancel,
-            )
-        on_model_stream("start", "")
+        on_delta = on_model_stream
+        stop_check = should_cancel
+        budget = None
+        if thinking_budget_tokens is not None:
+            # The budget counts every streamed piece, then passes it on to the screen
+            budget = ThinkingBudget(thinking_budget_tokens, forward=on_model_stream)
+            on_delta = budget.on_delta
+
+            def stop_check() -> bool:
+                # Stopping for the budget cuts the stream the same way Esc does
+                return cancel_requested() or budget.exceeded
+
+        if on_model_stream is not None:
+            on_model_stream("start", "")
         reply = None
         try:
             reply = call_model(
                 request_messages, model=model, allowed_tools=request_tools,
-                reasoning=request_reasoning, should_cancel=should_cancel, on_delta=on_model_stream,
+                reasoning=request_reasoning, should_cancel=stop_check, on_delta=on_delta,
             )
+        except InterruptedError:
+            # A stream stopped for the budget reports it like a cut-off reply.
+            # When Esc came at the same moment, the loop still checks Esc first.
+            if budget is not None and budget.exceeded:
+                raise budget.error() from None
+            raise
         finally:
             # The pieces are already on screen, so the screen needs to know whether to keep them
-            if reply is None:
-                on_model_stream("end", "discarded")
-            else:
-                on_model_stream("end", "kept")
+            if on_model_stream is not None:
+                if reply is None:
+                    on_model_stream("end", "discarded")
+                else:
+                    on_model_stream("end", "kept")
         return reply
 
     def request_file_approval(operation: str, path: str) -> bool:
@@ -338,12 +357,22 @@ def run_agent(
             if skill_name in skill_loader.skills:
                 skill_loader.activate(skill_name)
 
+    # The most thinking tokens one reply may use before it's stopped, or None for no limit
+    thinking_budget_tokens = get_model_profile(model)["thinking_budget_tokens"]
+    # How many of the newest replies keep their thinking in each request, or None to send all of it
+    recent_thinking_turns = get_model_profile(model)["recent_thinking_turns"]
+
     # Each task may summarize its history once. Clearing old tool results doesn't count.
     summarized_this_task = False
     recovery_attempts = 0
     recovery_pending = False
+    # True while the careful retry is on: thinking off, earlier thinking left out, extra guidance
     careful_recovery = False
+    # True when the careful retry stays on until the task ends, after a second cut-off
+    careful_until_task_ends = False
     request_reasoning = reasoning
+    # The thinking level for the turns after a successful retry
+    reasoning_after_retry = reasoning
     recent_outcomes: deque[str] = deque(maxlen=PROGRESS_AFTER_TOOL_CALLS)
     first_edit_turn = None
 
@@ -360,8 +389,10 @@ def run_agent(
         try:
             progress_due = len(recent_outcomes) == PROGRESS_AFTER_TOOL_CALLS
             context = active_messages
+            if recent_thinking_turns is not None:
+                context = trim_old_thinking(context, recent_thinking_turns)
             if careful_recovery:
-                context = qwen_recovery_context(active_messages)
+                context = qwen_recovery_context(context)
             request_messages = build_turn_budget_request(
                 context, turn, max_turns, progress_due=progress_due,
                 first_edit_done=first_edit_turn == turn - 1,
@@ -435,12 +466,27 @@ def run_agent(
             retry_notice = "The retry uses the next model turn."
             # Some models, such as Qwen, need a stricter retry to fit within the output limit
             careful_recovery = get_model_profile(model)["careful_output_recovery"]
+            # The first cut-off turns thinking off for the retry only. Thinking helps Qwen a lot,
+            # so later turns get it back at a lighter level. A second cut-off keeps it off until the task ends.
+            careful_until_task_ends = careful_recovery and recovery_attempts >= MAX_OUTPUT_RECOVERY_ATTEMPTS
             if careful_recovery and reasoning is None:
                 request_reasoning = False
-                retry_notice += " Turning off model thinking for the rest of this task."
+                # Only a level such as "medium" can step down. A default of true or false stays as it is.
+                default_level = get_model_profile(model)["default_reasoning"]
+                if careful_until_task_ends:
+                    retry_notice += " Turning off model thinking for the rest of this task."
+                elif isinstance(default_level, str):
+                    reasoning_after_retry = REDUCED_REASONING
+                    retry_notice += (
+                        f" Thinking is off for this retry, then set to {REDUCED_REASONING} for the rest of this task."
+                    )
+                else:
+                    retry_notice += " Thinking is off for this retry only."
+            reason = "Output limit reached."
+            if isinstance(error, ThinkingBudgetExceededError):
+                reason = f"Thinking passed its budget of {thinking_budget_tokens:,} tokens, so the reply was stopped."
             report_progress(
-                "Output limit reached. Retrying once with guidance for a smaller, complete response. "
-                + retry_notice
+                reason + " Retrying with guidance for a smaller, complete response. " + retry_notice
             )
             continue
         # For token limits and failed compaction
@@ -460,6 +506,10 @@ def run_agent(
         if recovery_pending:
             report_progress("Output-limit recovery returned a complete response.")
             recovery_pending = False
+            if not careful_until_task_ends:
+                # The retry worked, so the next turn thinks again and sees the full context
+                careful_recovery = False
+                request_reasoning = reasoning_after_retry
 
         # Preserve agent's tool requests before adding to result
         append_message(reply.model_dump(exclude_none=True))
@@ -521,6 +571,8 @@ def run_agent(
                     tool_function = get_tool_function(tool_name)
                     # Stop arguments that don't match the tool's description
                     checked_arguments = check_tool_arguments(tool_name, arguments)
+                    if on_tool_start is not None:
+                        on_tool_start(tool_name, arguments)
                     # Add the workspace, approval functions and other values this tool needs
                     call_arguments = build_tool_arguments(checked_arguments, get_tool_runtime(tool_name), tool_context)
                     result = tool_function(**call_arguments)
