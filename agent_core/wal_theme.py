@@ -8,6 +8,15 @@ from textual.theme import Theme
 
 MAX_PALETTE_BYTES = 64 * 1024
 
+# Red and green don't follow the wallpaper. A wallpaper's palette may hold two oranges
+# for them, and then removed and added lines in a diff look the same.
+# These are Nord's red and green. The red is a little lighter, so text stays readable.
+DARK_ERROR = "#D27B83"
+DARK_SUCCESS = "#A3BE8C"
+# Darker shades for light wallpapers
+LIGHT_ERROR = "#A8505A"
+LIGHT_SUCCESS = "#5A7343"
+
 
 def load_wal_theme(path: Path) -> Theme | None:
     """ Read a pywal palette, returning None if it's unavailable """
@@ -38,8 +47,6 @@ def load_wal_theme(path: Path) -> Theme | None:
         "primary": colors.get("color4"),
         "secondary": colors.get("color5"),
         "accent": colors.get("color6"),
-        "error": colors.get("color1"),
-        "success": colors.get("color2"),
         "warning": colors.get("color3")
     }
 
@@ -57,17 +64,23 @@ def load_wal_theme(path: Path) -> Theme | None:
     surface = background.blend(foreground, 0.06)
     panel = background.blend(foreground, 0.12)
 
+    dark = background.brightness < foreground.brightness
+    if dark:
+        error, success = DARK_ERROR, DARK_SUCCESS
+    else:
+        error, success = LIGHT_ERROR, LIGHT_SUCCESS
+
     return Theme (
         name="oceanus-wal",
         primary=selected["primary"],
         secondary=selected["secondary"],
         accent=selected["accent"],
-        error=selected["error"],
-        success=selected["success"],
+        error=error,
+        success=success,
         warning=selected["warning"],
         foreground=selected["foreground"],
         background=selected["background"],
         surface=surface.hex,
         panel=panel.hex,
-        dark=background.brightness < foreground.brightness
+        dark=dark
     )
