@@ -15,7 +15,8 @@ from agent_core.compaction import (
 )
 
 
-COMPACTION_OUTPUT_TOKENS = 4096
+# Room for the model's thinking and a summary up to its character limit, about 2,300 tokens
+COMPACTION_OUTPUT_TOKENS = 8192
 COMPACTION_TIMEOUT_SECONDS = 180
 # Clearing old results is enough when it brings the request down to this share of the input room.
 # Otherwise the next few results would fill it again, and each clearing makes Ollama read

@@ -10,7 +10,12 @@ from pathlib import Path
 import tiktoken
 
 
-MAX_COMPACTION_SUMMARY_CHARS = 6000
+# The longest summary Oceanus accepts. A longer one is thrown away whole.
+MAX_COMPACTION_SUMMARY_CHARS = 9000
+# The length the summary prompt asks for. Models can't count characters well, so this is
+# well below the limit. Asked for at most 6,000, Qwen's summaries came out between
+# 5,200 and just over 6,000 characters, and the longer ones were thrown away.
+TARGET_COMPACTION_SUMMARY_CHARS = 5000
 # Tokens kept free on top of the reply's own room, as a margin for counting errors
 RESERVE_TOKENS = 4096
 
@@ -48,7 +53,7 @@ are known, preserve those and leave individual behaviors unconfirmed.
 Do not invent results or infer image contents. Omit private reasoning.
 Use short sections: Goals and constraints; Completed work; Findings and tests;
 Unfinished work and uncertainties.
-Return only the summary, at most {MAX_COMPACTION_SUMMARY_CHARS} characters.
+Return only the summary, at most {TARGET_COMPACTION_SUMMARY_CHARS} characters.
 """
 
 
