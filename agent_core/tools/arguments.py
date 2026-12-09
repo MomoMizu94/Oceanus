@@ -61,7 +61,10 @@ class WriteFileArguments(ToolArguments):
         "Access outside the workspace requires explicit user approval for this operation. "
         "Access is denied if approval is unavailable."
     ))
-    content: str = Field(description="The complete text to write to the file.")
+    content: str = Field(description=(
+        "The text of the new file, at most 16,000 characters. "
+        "For a larger file, write the first part, then add the rest with edit_file."
+    ))
 
 
 class EditFileArguments(ToolArguments):

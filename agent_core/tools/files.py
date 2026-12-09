@@ -9,6 +9,10 @@ from agent_core.guardrails import resolve_workspace_path
 
 MAX_READ_CHARS = 16000
 MAX_READ_LINES = 200
+# The most text one write_file call may write. It matches the edit tool's diff limit.
+# A model that knows the limit splits a big new file across calls from the start,
+# instead of writing one reply so long that it's cut off.
+MAX_WRITE_CHARS = 16_000
 
 
 def _open_text_file(path: Path) -> io.TextIOWrapper:
@@ -48,17 +52,26 @@ def write_file(
         on_sensitive_approval: Callable[[str, str, str], bool] | None = None,
         require_write_approval: bool = False
 ) -> str:
-    """ Create or overwrite a UTF-8 file, request approval for access. """
+    """ Create a new UTF-8 file, request approval for access """
+    if len(content) > MAX_WRITE_CHARS:
+        raise ValueError(
+            f"The content is {len(content):,} characters, and write_file takes at most {MAX_WRITE_CHARS:,}. "
+            "Write the first part now, then add the rest with edit_file."
+        )
     file_path = resolve_workspace_path(
         path, workspace_root, operation="write",
         on_file_approval=on_file_approval,
         on_sensitive_approval=on_sensitive_approval,
         require_write_approval=require_write_approval,
     )
-    text_written = file_path.write_text(
-        content,
-        encoding="utf-8"
-    )
+    # A model once replaced a whole game with a short new file this way.
+    # Existing files are changed with edit_file instead, which shows each change as a diff.
+    if file_path.exists():
+        raise FileExistsError(
+            f"{file_path} already exists, and write_file only creates new files. "
+            "Change it with edit_file, or choose a new file name."
+        )
+    text_written = file_path.write_text(content, encoding="utf-8")
     return f"Wrote {text_written} into {file_path}."
 
 

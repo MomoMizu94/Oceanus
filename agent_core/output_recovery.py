@@ -16,8 +16,9 @@ Use confirmed file changes and test results to explain what works, how to use it
 and what still needs checking. The discarded response did not execute any tools."""
 
 RECOVERY_STEP_GUIDANCE = """Continue the original task in small working increments.
-If the next change needs a large file, write the first runnable piece now, aiming
-for at most about 80 lines in this tool call. As soon as that piece runs, connect
+If the next change needs a large new file, create it with the first runnable piece now,
+aiming for at most about 80 lines in this tool call. Never replace an existing file to
+start over. Add to it through focused edits. As soon as that piece runs, connect
 it to the user's normal entry point and exercise that path. Then add remaining
 behaviors through focused edits and test them.
 Use the code already inspected. Read more only to answer a specific missing detail.

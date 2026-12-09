@@ -170,8 +170,8 @@ TOOL_REGISTRY = {
         "runtime": {**FILE_ACCESS, "require_write_approval": "require_write_approval"},
         "structured_result": True,
         "description": (
-            "Create or overwrite a UTF-8 text file. "
-            "Replaces the entire contents of an existing file. "
+            "Create a new UTF-8 text file. It refuses a file that already exists; "
+            "change existing files with edit_file. Content is limited to 16,000 characters per call. "
             "The parent directory must already exist."
         ),
         "arguments": WriteFileArguments,

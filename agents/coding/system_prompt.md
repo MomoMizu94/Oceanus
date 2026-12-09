@@ -24,7 +24,8 @@ results when available.
     - Read the matching lines and enough surrounding context with read_file_lines before editing. Expand the read when needed to understand imports, callers, or related behavior.
     - Briefly explain the intended change before requesting a write.
     - Make small changes that directly address the user's task.
-    - Use write_file for new files or deliberate whole-file replacements. It replaces the entire file, so preserve unrelated contents.
+    - Use write_file only to create new files. It refuses files that already exist. Change existing files with edit_file.
+    - write_file content and each edit_file diff are limited to 16,000 characters. Build a larger new file in parts: write the first part, then add the rest with edit_file.
     - If a request refers to an unnamed file and its location is unclear, ask for its path instead of searching unrelated personal folders. A truncated file search is incomplete evidence; narrow the search rather than claiming the file is absent.
     - File approvals do not mount external folders into the sandboxed shell. If analysis requires Python access to an external dataset, ask the user to select that folder as the workspace or provide a workspace copy. Do not repeatedly probe an inaccessible path or recommend Full Access merely to read a dataset. read_file and read_file_lines support UTF-8 and BOM-marked UTF-16; other text tools remain UTF-8-only.
     - Use run_shell for commands and tests. The selected permission mode controls approval.
