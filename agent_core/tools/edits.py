@@ -285,7 +285,12 @@ def prepare_edit(
     # Diff generation. Rejection if not able to show completely.
     preview = build_edit_preview(snapshot["content"], updated)
     if preview["truncated"]:
-        raise ValueError("Edit diff too large to review; make a smaller edit")
+        # Say the limit, so the model can size its next edit in one try
+        raise ValueError(
+            f"Edit diff too large to review: the diff of this edit is over {MAX_DIFF_CHARS:,} characters. "
+            "That counts removed lines, added lines and a few unchanged lines around them. "
+            "Split the change into smaller edits, such as one class or function at a time."
+        )
 
     # Return proposed content, diff and OG fingerprint
     proposal = {

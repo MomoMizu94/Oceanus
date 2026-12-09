@@ -121,7 +121,7 @@ TOOL_REGISTRY = {
         "runtime": FILE_ACCESS,
         "structured_result": True,
         "description": (
-            "Read a bounded page of UTF-8 or BOM-marked UTF-16 text. Offsets count characters. "
+            "Read a bounded page of UTF-8 or BOM-marked UTF-16 text. Offsets count characters, not lines. "
             "Returns JSON with path, offset, content, truncated, and next_offset. "
             "If truncated is true, continue with next_offset to read more. "
             "Each external read requires approval."

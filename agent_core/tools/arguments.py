@@ -40,7 +40,10 @@ class ReadFileArguments(ToolArguments):
         "File path, either absolute or relative to the workspace directory. "
         "Access outside the workspace requires approval for each read."
     ))
-    offset: int = Field(0, ge=0, description="Character offset. Use 0 to start, then the returned next_offset.")
+    offset: int = Field(0, ge=0, description=(
+        "Character offset, not a line number. Use 0 to start, then the returned next_offset. "
+        "To read by line numbers, use read_file_lines."
+    ))
     max_chars: int = Field(8000, ge=1, le=MAX_READ_CHARS, description=(
         "Maximum content characters to return. Use 8000 for a normal page."
     ))
