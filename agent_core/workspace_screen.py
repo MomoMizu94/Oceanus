@@ -5,6 +5,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Static
 
+from agent_core.dialog_style import approval_dialog_css, button_label
 from agent_core.shell_sandbox import validate_workspace_root
 
 
@@ -12,17 +13,15 @@ class WorkspaceScreen(ModalScreen[Path | None]):
     """Choose a workspace for an older session that has no saved folder"""
 
     BINDINGS = [("escape", "cancel", "Cancel")]
+    # It looks like the approval dialogs, with a one-line folder box in place of the details
     DEFAULT_CSS = """
     WorkspaceScreen { align: center middle; }
-    #workspace-dialog {
-        width: 90%; max-width: 100; height: auto;
-        padding: 1 2; border: round $primary; background: $surface;
+    .workspace-note { color: $text-muted; margin-bottom: 1; }
+    #workspace-input, #workspace-input:focus {
+        border: none; height: 1; padding: 0 1; background: $panel;
     }
-    #workspace-input { margin: 1 0; }
     #workspace-error { height: auto; color: $error; }
-    #workspace-buttons { height: auto; align-horizontal: right; }
-    #workspace-buttons Button { margin-left: 1; }
-    """
+    """ + approval_dialog_css("workspace")
 
     def __init__(self, current: Path) -> None:
         super().__init__()
@@ -30,12 +29,16 @@ class WorkspaceScreen(ModalScreen[Path | None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="workspace-dialog"):
-            yield Static("This session has no saved project folder. Choose where to resume it.")
+            yield Static("Choose a project folder")
+            yield Static(
+                "This session has no saved project folder. Choose where to resume it.",
+                classes="workspace-note",
+            )
             yield Input(str(self.current), id="workspace-input")
             yield Static("", id="workspace-error", markup=False)
             with Horizontal(id="workspace-buttons"):
-                yield Button("Cancel", id="cancel")
-                yield Button("Open session", id="open", variant="primary")
+                yield Button(button_label("Cancel", "Esc"), id="cancel", compact=True)
+                yield Button(button_label("Open session", "Enter"), id="open", compact=True, variant="primary")
 
     def on_mount(self) -> None:
         self.query_one("#workspace-input", Input).focus()

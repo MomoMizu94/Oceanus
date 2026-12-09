@@ -1,12 +1,12 @@
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from agent_core.dialog_style import ApprovalDialog, approval_buttons, approval_dialog_css
 from agent_core.shell_sandbox import SHELL_SANDBOX_NOTICE
 
 
-class ShellApprovalScreen(ModalScreen[bool]):
+class ShellApprovalScreen(ApprovalDialog):
     """ Ask whether one shell command may run """
 
     BINDINGS = [
@@ -20,30 +20,16 @@ class ShellApprovalScreen(ModalScreen[bool]):
     ShellApprovalScreen {
         align: center middle;
     }
-
-    #shell-dialog {
-        width: 90%;
-        max-width: 90;
-        height: 80%;
-        border: round $primary;
-        background: $surface;
-        padding: 1 2;
+    #shell-command {
+        padding: 0 1;
+        background: $panel;
+        text-style: bold;
     }
 
-    #shell-details {
-        height: 1fr;
-        margin: 1 0;
+    .shell-note {
+        color: $text-muted;
     }
-
-    #shell-buttons {
-        height: auto;
-        align-horizontal: right;
-    }
-
-    #shell-buttons Button {
-        margin-left: 1;
-    }
-    """
+    """ + approval_dialog_css("shell")
 
     def __init__(self, command: str, working_directory: str) -> None:
         """ Approval screen initialization """
@@ -55,19 +41,12 @@ class ShellApprovalScreen(ModalScreen[bool]):
         with Vertical(id="shell-dialog"):
             yield Static("Allow this shell command?")
             with VerticalScroll(id="shell-details"):
-                yield Static(
-                    SHELL_SANDBOX_NOTICE,
-                    id="shell-limits",
-                    markup=False
-                )
-                yield Static(
-                    f"Working directory:\n{self.working_directory}\n\n"
-                    f"Command:\n{self.command}",
-                    markup=False
-                )
+                # The command comes first, because it's what the decision is about
+                yield Static(self.command, id="shell-command", markup=False)
+                yield Static(f"Working folder: {self.working_directory}", classes="shell-note", markup=False)
+                yield Static(SHELL_SANDBOX_NOTICE, id="shell-limits", classes="shell-note", markup=False)
             with Horizontal(id="shell-buttons"):
-                yield Button("Deny", id="deny")
-                yield Button("Approve", id="approve", variant="warning")
+                yield from approval_buttons()
 
     def on_mount(self) -> None:
         self.query_one("#deny", Button).focus()

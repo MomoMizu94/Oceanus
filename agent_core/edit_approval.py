@@ -1,8 +1,8 @@
-def describe_edit(path: str, diff: str) -> str:
-    """ Describe one edit. Only changes the display"""
+def escape_for_display(text: str) -> str:
+    """ Show backslashes and control characters as escapes, so the terminal can't act on them """
     displayed = []
 
-    for character in diff:
+    for character in text:
         if character == "\n":
             displayed.append(character)
         elif character == "\\":
@@ -12,10 +12,15 @@ def describe_edit(path: str, diff: str) -> str:
         else:
             displayed.append(repr(character)[1:-1])
 
+    return "".join(displayed)
+
+
+def describe_edit(path: str, diff: str) -> str:
+    """ Describe one edit. Only changes the display"""
     return (
         f"Resolved path: {path!r}\n"
         "Proposed diff (backslashes and control characters are escaped):\n"
-        + "".join(displayed)
+        + escape_for_display(diff)
         + "\nApproval applies to this edit only."
     )
 

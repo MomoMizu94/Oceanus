@@ -1,12 +1,12 @@
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from agent_core.dialog_style import ApprovalDialog, approval_buttons, approval_dialog_css
 from agent_core.web_approval import describe_web_search
 
 
-class WebApprovalScreen(ModalScreen[bool]):
+class WebApprovalScreen(ApprovalDialog):
     """ Ask permission to send one search query to Tavily """
 
     BINDINGS = [
@@ -20,30 +20,7 @@ class WebApprovalScreen(ModalScreen[bool]):
     WebApprovalScreen {
         align: center middle;
     }
-
-    #web-dialog {
-        width: 90%;
-        max-width: 90;
-        height: 80%;
-        border: round $primary;
-        background: $surface;
-        padding: 1 2;
-    }
-
-    #web-details {
-        height: 1fr;
-        margin: 1 0;
-    }
-
-    #web-buttons {
-        height: auto;
-        align-horizontal: right;
-    }
-
-    #web-buttons Button {
-        margin-left: 1;
-    }
-    """
+    """ + approval_dialog_css("web")
     def __init__(self, query: str) -> None:
         super().__init__()
         # Reuse the CLI disclosure and validate before opening the dialog
@@ -56,8 +33,7 @@ class WebApprovalScreen(ModalScreen[bool]):
                 # Brackets in a query must remain text
                 yield Static(self.description, id="web-info", markup=False)
             with Horizontal(id="web-buttons"):
-                yield Button("Deny", id="deny")
-                yield Button("Approve", id="approve", variant="warning")
+                yield from approval_buttons()
 
     def on_mount(self) -> None:
         # Enter denies unless the user deliberately moves to Approve

@@ -1,14 +1,15 @@
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content, Span
-from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
-from agent_core.edit_approval import describe_edit
+from agent_core.dialog_style import ApprovalDialog, approval_buttons, approval_dialog_css
+from agent_core.edit_approval import escape_for_display
 
 
-def format_edit_diff(path: str, diff: str) -> Content:
-    description = describe_edit(path, diff)
+def format_edit_diff(diff: str) -> Content:
+    """ Color the diff: red removed lines, green added lines, bold headers """
+    description = escape_for_display(diff)
     spans = []
     offset = 0
     in_hunk = False
@@ -29,7 +30,7 @@ def format_edit_diff(path: str, diff: str) -> Content:
     return Content(description, spans)
 
 
-class EditApprovalScreen(ModalScreen[bool]):
+class EditApprovalScreen(ApprovalDialog):
     """ Review the complete diff for one edit """
 
     BINDINGS = [
@@ -43,30 +44,10 @@ class EditApprovalScreen(ModalScreen[bool]):
     EditApprovalScreen {
         align: center middle;
     }
-
-    #edit-dialog {
-        width: 90%;
-        max-width: 90;
-        height: 80%;
-        border: round $primary;
-        background: $surface;
-        padding: 1 2;
+    .edit-note {
+        color: $text-muted;
     }
-
-    #edit-details {
-        height: 1fr;
-        margin: 1 0;
-    }
-
-    #edit-buttons {
-        height: auto;
-        align-horizontal: right;
-    }
-
-    #edit-buttons Button {
-        margin-left: 1;
-    }
-    """
+    """ + approval_dialog_css("edit")
 
     def __init__(self, path:str , diff: str) -> None:
         """ Approval screen initialization """
@@ -76,14 +57,18 @@ class EditApprovalScreen(ModalScreen[bool]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="edit-dialog"):
-            yield Static("Allow this file edit?")
+            # The path comes from the model, so it's escaped like the diff
+            yield Static(f"Allow this edit to {escape_for_display(self.path)}?", markup=False)
 
             with VerticalScroll(id="edit-details"):
-                yield Static(format_edit_diff(self.path, self.diff), id="edit-info", markup=False)
-                
+                yield Static(format_edit_diff(self.diff), id="edit-info", markup=False)
+                yield Static(
+                    "Backslashes and control characters show as escapes. Approving allows this edit only.",
+                    classes="edit-note", markup=False,
+                )
+
             with Horizontal(id="edit-buttons"):
-                yield Button("Deny", id="deny")
-                yield Button("Approve", id="approve", variant="warning")
+                yield from approval_buttons()
 
     def on_mount(self) -> None:
         self.query_one("#deny", Button).focus()

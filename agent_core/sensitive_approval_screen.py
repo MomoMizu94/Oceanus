@@ -1,12 +1,12 @@
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from agent_core.dialog_style import ApprovalDialog, approval_buttons, approval_dialog_css
 from agent_core.sensitive_approval import describe_sensitive_access
 
 
-class SensitiveApprovalScreen(ModalScreen[bool]):
+class SensitiveApprovalScreen(ApprovalDialog):
     """ Ask permission for one sensitive filesys operation """
 
     BINDINGS = [
@@ -20,30 +20,7 @@ class SensitiveApprovalScreen(ModalScreen[bool]):
     SensitiveApprovalScreen {
         align: center middle;
     }
-
-    #sensitive-dialog {
-        width: 90%;
-        max-width: 90;
-        height: 80%;
-        border: round $primary;
-        background: $surface;
-        padding: 1 2;
-    }
-
-    #sensitive-details {
-        height: 1fr;
-        margin: 1 0;
-    }
-
-    #sensitive-buttons {
-        height: auto;
-        align-horizontal: right;
-    }
-
-    #sensitive-buttons Button {
-        margin-left: 1;
-    }
-    """
+    """ + approval_dialog_css("sensitive")
 
     def __init__(self, operation: str, path: str, reason: str) -> None:
         """ Approval screen initialization """
@@ -60,8 +37,7 @@ class SensitiveApprovalScreen(ModalScreen[bool]):
                 yield Static(self.details, id="sensitive-info", markup=False) # <- Literal filenames
                 
             with Horizontal(id="sensitive-buttons"):
-                yield Button("Deny", id="deny")
-                yield Button("Approve", id="approve", variant="warning")
+                yield from approval_buttons()
 
     def on_mount(self) -> None:
         self.query_one("#deny", Button).focus()

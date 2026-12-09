@@ -1,13 +1,13 @@
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from agent_core.dialog_style import ApprovalDialog, approval_buttons, approval_dialog_css
 from agent_core.search_approval import describe_search
 from agent_core.filename_approval import describe_discovery
 
 
-class FileApprovalScreen(ModalScreen[bool]):
+class FileApprovalScreen(ApprovalDialog):
     """ Ask permission for external file operation """
 
     BINDINGS = [
@@ -21,30 +21,7 @@ class FileApprovalScreen(ModalScreen[bool]):
     FileApprovalScreen {
         align: center middle;
     }
-
-    #file-dialog {
-        width: 90%;
-        max-width: 90;
-        height: 80%;
-        border: round $primary;
-        background: $surface;
-        padding: 1 2;
-    }
-
-    #file-details {
-        height: 1fr;
-        margin: 1 0;
-    }
-
-    #file-buttons {
-        height: auto;
-        align-horizontal: right;
-    }
-
-    #file-buttons Button {
-        margin-left: 1;
-    }
-    """
+    """ + approval_dialog_css("file")
 
     def __init__(self, operation: str, path: str, *, query: str | None = None, pattern: str | None = None) -> None:
         """ Approval screen initialization """
@@ -87,8 +64,7 @@ class FileApprovalScreen(ModalScreen[bool]):
                 if self.operation == "write":
                     yield Static("This may create a file or overwrite existing file's contents.")
             with Horizontal(id="file-buttons"):
-                yield Button("Deny", id="deny")
-                yield Button("Approve", id="approve", variant="warning")
+                yield from approval_buttons()
 
     def on_mount(self) -> None:
         self.query_one("#deny", Button).focus()

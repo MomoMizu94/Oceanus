@@ -9,6 +9,7 @@ from textual.geometry import Size
 from textual.message import Message
 from textual.widgets.option_list import Option
 
+from agent_core.list_rows import list_row, name_column_width
 from agent_core.skill_picker import skill_options
 from agent_core.skills import Skill, discover_skills
 
@@ -47,9 +48,10 @@ class CommandMenu(OptionList):
     def show_matches(self, prefix: str, commands: dict[str, str]) -> None:
         self.skill_prefix = None
         self.clear_options()
+        width = name_column_width(f"/{name}" for name in commands)
         for name, description in commands.items():
             if name.startswith(prefix):
-                self.add_option(Option(f"/{name:<13} {description}", id=name))
+                self.add_option(Option(list_row(f"/{name}", description, width=width), id=name))
         self.display = self.option_count > 0
         if self.display:
             self.highlighted = 0

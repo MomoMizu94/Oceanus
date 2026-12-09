@@ -1,12 +1,12 @@
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from agent_core.dialog_style import ApprovalDialog, approval_buttons, approval_dialog_css
 from agent_core.fetch_approval import describe_page_fetch, describe_pdf_fetch, describe_page_render
 
 
-class FetchApprovalScreen(ModalScreen[bool]):
+class FetchApprovalScreen(ApprovalDialog):
     """Ask permission to fetch one page"""
 
     BINDINGS = [
@@ -20,30 +20,7 @@ class FetchApprovalScreen(ModalScreen[bool]):
     FetchApprovalScreen {
         align: center middle;
     }
-
-    #fetch-dialog {
-        width: 90%;
-        max-width: 90;
-        height: 80%;
-        border: round $primary;
-        background: $surface;
-        padding: 1 2;
-    }
-
-    #fetch-details {
-        height: 1fr;
-        margin: 1 0;
-    }
-
-    #fetch-buttons {
-        height: auto;
-        align-horizontal: right;
-    }
-
-    #fetch-buttons Button {
-        margin-left: 1;
-    }
-    """
+    """ + approval_dialog_css("fetch")
 
     def __init__(self, url: str, *, pdf: bool = False, rendered: bool = False) -> None:
         super().__init__()
@@ -61,8 +38,7 @@ class FetchApprovalScreen(ModalScreen[bool]):
                 # Brackets in URLs must remain literal text
                 yield Static(self.description, id="fetch-info", markup=False)
             with Horizontal(id="fetch-buttons"):
-                yield Button("Deny", id="deny")
-                yield Button("Approve", id="approve", variant="warning")
+                yield from approval_buttons()
 
     def on_mount(self) -> None:
         self.query_one("#deny", Button).focus()
