@@ -59,12 +59,16 @@ TESTED_PROFILES = {
     # Qwen 3.8 27B in 4-bit, tested on a 32 GB graphics card with one 96K Ollama slot
     "qwen3.8:27b-q4_K_M": {
         "context_tokens": 98_304,
-        # Qwen thinks before answering, so it needs room for thinking and code in one reply
-        "output_tokens": 16_384,
+        # Qwen thinks before answering, so it needs room for thinking and code in one reply.
+        # With 16K, long planning replies were cut off. 24K was tested on a long Pygame task.
+        "output_tokens": 24_576,
         "default_reasoning": "medium",
         # Measured for Qwen's image reader, with some room to spare
         "image_token_reserve": 16_896,
         "careful_output_recovery": True,
+        # On its first planning turn, Qwen sometimes thought for over 20K tokens and left
+        # no room for the answer. Past 16K, the reply is stopped and the turn is retried.
+        "thinking_budget_tokens": 16_384,
         # Ollama sends old thinking back to Qwen, and over a long task it filled the context
         "recent_thinking_turns": 3,
         "preferred_at_startup": True,
