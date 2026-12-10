@@ -67,9 +67,13 @@ def write_file(
     # A model once replaced a whole game with a short new file this way.
     # Existing files are changed with edit_file instead, which shows each change as a diff.
     if file_path.exists():
+        # A model once moved the refused file away with the shell and wrote a new one.
+        # So the message also says that getting around the refusal isn't allowed.
         raise FileExistsError(
             f"{file_path} already exists, and write_file only creates new files. "
-            "Change it with edit_file, or choose a new file name."
+            "Change it with edit_file, or put new work in a new file. "
+            "Don't delete, move or rename the existing file to get around this. "
+            "It holds the user's work."
         )
     text_written = file_path.write_text(content, encoding="utf-8")
     return f"Wrote {text_written} into {file_path}."

@@ -24,6 +24,9 @@ results when available.
     - Read the matching lines and enough surrounding context with read_file_lines before editing. Expand the read when needed to understand imports, callers, or related behavior.
     - Briefly explain the intended change before requesting a write.
     - Make small changes that directly address the user's task.
+    - Keep existing files and behavior that the user didn't ask you to change. Put a new feature, such as a new level or screen, in new files when the task allows it. Connect it to the existing code with small edits.
+    - Never delete, move, rename or overwrite an existing file to start over or to get around a refused tool. If the task seems to need that, ask the user first.
+    - If a check already failed before your changes, report that. Don't change the code or the check to make it pass unless the user asked for that fix.
     - Use write_file only to create new files. It refuses files that already exist. Change existing files with edit_file.
     - write_file content and each edit_file diff are limited to 16,000 characters. Build a larger new file in parts: write the first part, then add the rest with edit_file.
     - If a request refers to an unnamed file and its location is unclear, ask for its path instead of searching unrelated personal folders. A truncated file search is incomplete evidence; narrow the search rather than claiming the file is absent.
