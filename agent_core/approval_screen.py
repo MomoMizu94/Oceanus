@@ -2,17 +2,21 @@ from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Static
 
-from agent_core.dialog_style import ApprovalDialog, approval_buttons, approval_dialog_css
+from agent_core.dialog_style import (
+    ApprovalDialog,
+    approval_buttons,
+    approval_dialog_css,
+)
 from agent_core.shell_sandbox import SHELL_SANDBOX_NOTICE
 
 
 class ShellApprovalScreen(ApprovalDialog):
-    """ Ask whether one shell command may run """
+    """Ask whether one shell command may run"""
 
     BINDINGS = [
         ("y, Y", "approve", "Approve"),
         ("n, N", "deny", "Deny"),
-        ("escape", "deny", "Deny")
+        ("escape", "deny", "Deny"),
     ]
 
     # Style
@@ -32,7 +36,7 @@ class ShellApprovalScreen(ApprovalDialog):
     """ + approval_dialog_css("shell")
 
     def __init__(self, command: str, working_directory: str) -> None:
-        """ Approval screen initialization """
+        """Approval screen initialization"""
         super().__init__()
         self.command = command
         self.working_directory = working_directory
@@ -43,8 +47,17 @@ class ShellApprovalScreen(ApprovalDialog):
             with VerticalScroll(id="shell-details"):
                 # The command comes first, because it's what the decision is about
                 yield Static(self.command, id="shell-command", markup=False)
-                yield Static(f"Working folder: {self.working_directory}", classes="shell-note", markup=False)
-                yield Static(SHELL_SANDBOX_NOTICE, id="shell-limits", classes="shell-note", markup=False)
+                yield Static(
+                    f"Working folder: {self.working_directory}",
+                    classes="shell-note",
+                    markup=False,
+                )
+                yield Static(
+                    SHELL_SANDBOX_NOTICE,
+                    id="shell-limits",
+                    classes="shell-note",
+                    markup=False,
+                )
             with Horizontal(id="shell-buttons"):
                 yield from approval_buttons()
 
@@ -55,9 +68,10 @@ class ShellApprovalScreen(ApprovalDialog):
         self.dismiss(event.button.id == "approve")
 
     def action_approve(self) -> None:
-        """ On approval, dismiss dialog and return True """
+        """On approval, dismiss dialog and return True"""
         self.dismiss(True)
 
     def action_deny(self) -> None:
-        """ On denial, dismiss dialog and return False """
+        """On denial, dismiss dialog and return False"""
         self.dismiss(False)
+
