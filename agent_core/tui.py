@@ -79,6 +79,40 @@ def saved_tool_heading(function: dict) -> str:
 # The longest first line a desktop notification shows
 NOTIFICATION_BODY_CHARS = 160
 
+# A long conversation slows the screen, because every entry on it is laid out again
+# whenever something changes. So only the newest entries stay on screen.
+# Older ones are hidden, and "Show earlier messages" brings them back.
+LIVE_ENTRIES = 150
+# Hiding starts only past this many extra entries, so it doesn't run for every new message
+HIDE_AFTER_EXTRA = 50
+# How many entries, or saved messages, one click on "Show earlier messages" brings back
+EARLIER_BATCH = 100
+# An opened session builds only its newest messages. The rest are built when asked for.
+SAVED_MESSAGES_SHOWN = 120
+
+
+def saved_tool_headings(history: list[dict]) -> list[str | None]:
+    """ Return each saved message's tool heading, or None, in history order """
+    # A tool result names only its call's id. The heading comes from the call itself,
+    # which can be in a part of the history that isn't on screen yet.
+    # Ids only need to be unique within one reply, and some models reuse ids like "call_0".
+    # So each result looks only at the calls of the newest reply before it.
+    headings = []
+    newest_calls = {}
+    for message in history:
+        heading = None
+        if message.get("role") == "assistant":
+            newest_calls = {}
+            for call in message.get("tool_calls") or []:
+                function = call.get("function")
+                if isinstance(function, dict) and isinstance(function.get("name"), str):
+                    newest_calls[call.get("id")] = saved_tool_heading(function)
+        elif message.get("role") == "tool":
+            heading = newest_calls.get(message.get("tool_call_id"))
+        headings.append(heading)
+    return headings
+
+
 def notification_body(text: str) -> str:
     """ Return the first line of a reply, short and safe for a notification """
     first_line = ""
@@ -133,6 +167,11 @@ class OceanusApp(App, inherit_bindings=False):
     }
     #more-below:hover { background: $primary-muted; }
     #conversation > ConversationMessage { width: 1fr; }
+    #show-earlier {
+        display: none; width: 1fr; height: 1; margin-bottom: 1;
+        content-align: center middle; color: $text-accent; background: $panel;
+    }
+    #show-earlier:hover { background: $primary-muted; }
     #activity { height: auto; max-height: 2; color: $text-muted; margin: 0 2; }
     #composer {
         height: auto; min-height: 3; padding: 1; margin: 0 1;
@@ -245,6 +284,13 @@ class OceanusApp(App, inherit_bindings=False):
         self.followup_event = Event()
         self.conversation_history: list[dict] = []
         self.active_messages: list[dict] | None = None
+        # The oldest saved messages of an opened session that aren't built on screen yet
+        self.unbuilt_history: list[dict] = []
+        self.tool_headings: list[str | None] = []
+        # While older messages are built, new entries go above this one instead of at the end.
+        # Their mounts are collected, so the view can wait until they have their heights.
+        self.mount_before = None
+        self.earlier_mounts: list = []
         self.workspace = Path.cwd().resolve()
         self.session_path = new_session_path()
         self.session_state_saved = False
@@ -269,6 +315,7 @@ class OceanusApp(App, inherit_bindings=False):
             with VerticalScroll(
                 id="conversation", classes="opening", can_focus=False, can_focus_children=False,
             ):
+                yield Static("↑ Show earlier messages", id="show-earlier", markup=False)
                 yield GreetingPortrait()
             yield Static("↓ More below", id="more-below", markup=False)
             yield CommandMenu(id="command-menu")
@@ -385,6 +432,8 @@ class OceanusApp(App, inherit_bindings=False):
             conversation = self.query_one("#conversation", VerticalScroll)
             conversation.scroll_end(animate=False)
             conversation.anchor()
+        elif clicked.id == "show-earlier":
+            self.run_worker(self.show_earlier_entries(), exclusive=True, group="show-earlier")
 
     def reload_wal_theme(self) -> None:
         new_theme = load_wal_theme(self.wal_path)
@@ -425,12 +474,99 @@ class OceanusApp(App, inherit_bindings=False):
         if conversation.has_class("opening"):
             conversation.remove_class("opening")
             conversation.remove_children(GreetingPortrait)
+        # Older messages that are built on request go above the oldest entry
+        if self.mount_before is not None:
+            self.earlier_mounts.append(conversation.mount(entry, before=self.mount_before))
+            return
         follow_output = conversation.is_vertical_scroll_end
         conversation.mount(entry)
 
         # Follow later layout changes while at the bottom
         if follow_output:
             conversation.anchor()
+            # Hide old entries only while the user is at the bottom.
+            # Hiding entries above the view would move the text the user is reading.
+            self.hide_old_entries()
+
+    def conversation_entries(self) -> list:
+        """ Return the conversation's messages and replies, oldest first """
+        conversation = self.query_one("#conversation", VerticalScroll)
+        entries = []
+        for child in conversation.children:
+            if isinstance(child, (ConversationMessage, StreamedReply)):
+                entries.append(child)
+        return entries
+
+    def hide_old_entries(self) -> None:
+        """ Hide the oldest entries when too many are on screen """
+        shown = []
+        for entry in self.conversation_entries():
+            if entry.display:
+                shown.append(entry)
+        if len(shown) <= LIVE_ENTRIES + HIDE_AFTER_EXTRA:
+            return
+        # Textual skips hidden widgets when it lays out the screen, so they cost almost nothing
+        hide_count = len(shown) - LIVE_ENTRIES
+        for entry in shown[:hide_count]:
+            entry.display = False
+        self.update_show_earlier()
+
+    def update_show_earlier(self) -> None:
+        """ Show the "Show earlier messages" line while older entries are hidden or not built """
+        has_hidden = False
+        for entry in self.conversation_entries():
+            if not entry.display:
+                has_hidden = True
+                break
+        line = self.query_one("#show-earlier", Static)
+        line.display = has_hidden or bool(self.unbuilt_history)
+
+    async def show_earlier_entries(self) -> None:
+        """ Bring back one batch of older entries above the ones on screen """
+        entries = self.conversation_entries()
+        # The newest entry above the view stays where it is, so the text doesn't jump
+        first_shown = None
+        hidden = []
+        for entry in entries:
+            if entry.display:
+                if first_shown is None:
+                    first_shown = entry
+            else:
+                hidden.append(entry)
+
+        if hidden:
+            # Hidden entries are newer than unbuilt ones, so they come back first
+            for entry in hidden[-EARLIER_BATCH:]:
+                entry.display = True
+        elif self.unbuilt_history:
+            batch = self.unbuilt_history[-EARLIER_BATCH:]
+            del self.unbuilt_history[-EARLIER_BATCH:]
+            # The unbuilt part is always the start of the history, so the batch starts here
+            batch_start = len(self.unbuilt_history)
+            # Building old user messages must not change the image previews of the current request
+            current_previews = self.request_previews
+            self.request_previews = {}
+            self.mount_before = entries[0] if entries else None
+            self.earlier_mounts = []
+            try:
+                self.write_saved_messages(batch, batch_start)
+            finally:
+                self.mount_before = None
+                self.request_previews = current_previews
+            # Wait until the new entries are on screen, so they have their heights
+            for mounting in self.earlier_mounts:
+                await mounting
+            self.earlier_mounts = []
+        self.update_show_earlier()
+
+        if first_shown is not None:
+            conversation = self.query_one("#conversation", VerticalScroll)
+            conversation.release_anchor()
+            # Keep the entry that was at the top where it was, after the new entries got their size.
+            # The layout sometimes needs a second screen update, so the scroll is repeated once.
+            for _ in range(2):
+                await self.wait_for_refresh()
+                conversation.scroll_to_widget(first_shown, top=True, animate=False, immediate=True)
 
     def write_user_message(self, text: str, attachments=None) -> None:
         heading = None
@@ -1375,22 +1511,31 @@ class OceanusApp(App, inherit_bindings=False):
         conversation.remove_children(StreamedReply)
         self.request_previews.clear()
 
-        # Display saved content without changing the model's history
-        tool_headings = {}
-        for message in history:
+        # Build only the newest messages, so a long session opens fast.
+        # The older ones wait until the user asks for them with "Show earlier messages".
+        self.tool_headings = saved_tool_headings(history)
+        first_shown = max(0, len(history) - SAVED_MESSAGES_SHOWN)
+        self.unbuilt_history = list(history[:first_shown])
+        self.write_saved_messages(history[first_shown:], first_shown)
+        self.update_show_earlier()
+
+        self.write_message(f"Session opened: {path}")
+        if has_interrupted_tools(history) or has_interrupted_tools(active_messages):
+            self.write_message(RECOVERY_NOTICE, kind="notice")
+        conversation.scroll_end(animate=False)
+        self.query_one("#task-input", PromptEditor).focus()
+
+    def write_saved_messages(self, messages: list[dict], first_index: int) -> None:
+        """ Show saved messages on screen without changing the model's history """
+        # first_index is the place of the first message in the whole history
+        for offset, message in enumerate(messages):
             role = message.get("role")
             content = message.get("content")
-            if role == "assistant":
-                tool_headings.clear()
-                for call in message.get("tool_calls") or []:
-                    function = call.get("function")
-                    if isinstance(function, dict) and isinstance(function.get("name"), str):
-                        tool_headings[call["id"]] = saved_tool_heading(function)
             if isinstance(content, str):
                 if role == "user":
                     self.write_user_message(content, message.get("attachments"))
                 elif role == "tool":
-                    heading = tool_headings.get(message.get("tool_call_id"))
+                    heading = self.tool_headings[first_index + offset]
                     self.write_message(content, kind=role, heading=heading)
                 elif role == "assistant":
                     self.write_saved_thinking(message)
@@ -1398,12 +1543,6 @@ class OceanusApp(App, inherit_bindings=False):
             elif role == "assistant":
                 # A reply with only tool calls has no text, but it may have thinking
                 self.write_saved_thinking(message)
-
-        self.write_message(f"Session opened: {path}")
-        if has_interrupted_tools(history) or has_interrupted_tools(active_messages):
-            self.write_message(RECOVERY_NOTICE, kind="notice")
-        conversation.scroll_end(animate=False)
-        self.query_one("#task-input", PromptEditor).focus()
 
     def toggle_thinking(self) -> None:
         """ Switch whether new thinking blocks start open, and remember the choice """
