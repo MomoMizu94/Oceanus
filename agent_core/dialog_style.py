@@ -101,6 +101,13 @@ class ApprovalDialog(ModalScreen[bool]):
         Binding("end", "scroll_details('end')", "Bottom", show=False),
     ]
 
+    def on_mount(self) -> None:
+        # Tell the user a decision waits, in case they're in another window.
+        # Textual runs this as well as each dialog's own on_mount.
+        notify_if_away = getattr(self.app, "notify_if_away", None)
+        if notify_if_away is not None:
+            notify_if_away("Oceanus needs your approval", "A dialog is waiting for your answer.")
+
     def action_scroll_details(self, direction: str) -> None:
         """ Scroll the dialog's details one line, one page, or to either end """
         details = self.query(VerticalScroll).first()

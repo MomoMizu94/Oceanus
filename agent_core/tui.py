@@ -7,6 +7,7 @@ from textual.binding import Binding
 from textual.events import Click
 from textual import work
 from functools import partial
+import html
 from importlib.resources import files
 from pathlib import Path
 from inspect import isawaitable
@@ -57,6 +58,7 @@ from agent_core.turn_selector import TurnSelector
 from agent_core.image_profile_selector import ImageProfileSelector
 from agent_core.permissions import PermissionMode, automatically_approve, permission_instructions
 from agent_core.chat_reply import ModelConnectionError
+from agent_core.digest.notify import notify
 from agent_core.digest.settings import load_digest_settings
 from agent_core.digest.steps import collect_step, digest_names, open_in_browser, stop_if_cancelled, write_step
 from agent_core.model_client import ModelResponseError
@@ -71,6 +73,24 @@ def saved_tool_heading(function: dict) -> str:
     except (TypeError, ValueError):
         arguments = {}
     return describe_tool_call(function["name"], arguments, finished=True)
+
+
+# The longest first line a desktop notification shows
+NOTIFICATION_BODY_CHARS = 160
+
+def notification_body(text: str) -> str:
+    """ Return the first line of a reply, short and safe for a notification """
+    first_line = ""
+    for line in text.splitlines():
+        if line.strip():
+            first_line = line.strip()
+            break
+    # Leave out Markdown marks such as "**" or "#", which the notification would show as-is
+    first_line = first_line.lstrip("#>-* ").replace("**", "").replace("`", "")
+    if len(first_line) > NOTIFICATION_BODY_CHARS:
+        first_line = first_line[:NOTIFICATION_BODY_CHARS - 1].rstrip() + "…"
+    # Notification servers read the body as simple markup, so "<" and "&" are escaped
+    return html.escape(first_line, quote=False)
 
 
 class OceanusApp(App, inherit_bindings=False):
@@ -326,6 +346,16 @@ class OceanusApp(App, inherit_bindings=False):
         task_input.disabled = False
         self.sub_title = self.model
         task_input.focus()
+
+    def notify_if_away(self, summary: str, text: str) -> None:
+        """ Show a desktop notification when the Oceanus window isn't in front """
+        # The terminal tells Textual when its window gains or loses focus.
+        # While the user looks at Oceanus, a notification would only get in the way.
+        if self.app_focus:
+            return
+        body = notification_body(text)
+        # notify-send runs as a separate program, so it gets its own thread
+        self.run_worker(partial(notify, summary, body), thread=True, exit_on_error=False)
 
     def check_more_below_soon(self, _value=None) -> None:
         # Sizes change in steps while the screen lays itself out.
@@ -1162,6 +1192,11 @@ class OceanusApp(App, inherit_bindings=False):
             activity.stop()
         task_input.disabled = False
         task_input.focus()
+        # Tell the user that Oceanus waits for their reply, in case they're in another window
+        if failed or history is None:
+            self.notify_if_away("Oceanus stopped", message or "The task stopped.")
+        else:
+            self.notify_if_away("Oceanus is ready", message or "The task finished.")
 
     def action_continue_session(self) -> None:
         editor = self.query_one(PromptEditor)
