@@ -24,9 +24,10 @@ from agent_core.tools.csv import profile_csv, analyze_csv, export_csv_report, ex
 from agent_core.tools.image_generation import generate_image
 from agent_core.tools.skill_loading import load_skill
 from agent_core.tools.explore import explore
+from agent_core.tools.ask_user import ask_user
 from agent_core.report_limits import MAX_MARKDOWN_CHARS
 from agent_core.tools.arguments import (
-    AnalyzeCsvArguments, EditFileArguments, ExploreArguments, ExportCanvasArguments, ExportCsvChartArguments,
+    AnalyzeCsvArguments, AskUserArguments, EditFileArguments, ExploreArguments, ExportCanvasArguments, ExportCsvChartArguments,
     ExportCsvReportArguments, ExportPdfArguments, FetchPageArguments, FetchPdfArguments,
     FindFilesArguments, GenerateImageArguments, ListDirectoryArguments, LookupCsvRecordsArguments,
     ProfileCsvArguments, ReadFileArguments, ReadFileLinesArguments, ReadPdfArguments,
@@ -51,7 +52,7 @@ FILE_EXPORT = {**CANCELLABLE_FILE_ACCESS, "require_write_approval": "require_wri
 # The model always has these tools. Loading a skill adds more.
 CORE_TOOLS = frozenset({
     "read_file", "read_file_lines", "write_file", "edit_file",
-    "list_directory", "search_files", "find_files", "run_shell",
+    "list_directory", "search_files", "find_files", "run_shell", "ask_user",
 })
 # No skill offers these. The model gets them only when the user names them with --tools.
 # explore saves context but costs time per question, so it stays opt-in
@@ -401,6 +402,18 @@ TOOL_REGISTRY = {
             "Call it before starting a task the skill covers. Don't load skills the task doesn't need."
         ),
         "arguments": LoadSkillArguments,
+    },
+    "ask_user": {
+        "handler": ask_user,
+        "runtime": {"answer_question": "answer_question"},
+        "structured_result": True,
+        "description": (
+            "Ask the user one question and wait for the answer. The task pauses until they reply. "
+            "Use it when the answer changes what you build and you can't find it in the files or "
+            "the conversation, such as a choice between designs. Don't ask about things you can check. "
+            "Ask one question per call, with short suggested answers when there are clear choices."
+        ),
+        "arguments": AskUserArguments,
     },
     "explore": {
         "handler": explore,

@@ -18,7 +18,7 @@ from agent_core.shell_sandbox import validate_workspace_root
 from agent_core.guardrails import approve_shell, approve_file
 from agent_core.tools.registry import CORE_TOOLS, TOOL_REGISTRY
 from agent_core.search_approval import approve_search
-from agent_core.edit_approval import approve_edit
+from agent_core.edit_approval import approve_edit, escape_for_display
 from agent_core.sensitive_approval import approve_sensitive_access
 from agent_core.filename_approval import approve_discovery
 from agent_core.instructions import build_system_prompt
@@ -33,6 +33,27 @@ def print_tool_status(tool_name: str, status: str) -> None:
 def print_tool_result(tool_name: str, result: str) -> None:
     print(f"\nTool result ({tool_name}):")
     print(result)
+
+def answer_in_terminal(question: str, options: list[str]) -> str | None:
+    """ Ask the model's question in the terminal and return the answer """
+    # A number picks a suggested answer. Any other text is the answer itself.
+    # An empty line or closed input skips the question.
+    # The text comes from the model, so control characters are shown as escapes.
+    # Otherwise they could move the cursor or hide parts of the question.
+    print("\nOceanus asks:")
+    print(escape_for_display(question))
+    for number, option in enumerate(options, start=1):
+        print(f"  {number}. {escape_for_display(option)}")
+    try:
+        answer = input("Your answer (a number, your own words, or Enter to skip): ").strip()
+    except EOFError:
+        return None
+    if not answer:
+        return None
+    if answer.isdigit() and 1 <= int(answer) <= len(options):
+        return options[int(answer) - 1]
+    return answer
+
 
 def main() -> None:
     """ Read from CLI and run the coding agent. """
@@ -232,6 +253,8 @@ def main() -> None:
             on_fetch_approval=approve_page_fetch,
             on_render_approval=approve_page_render,
             on_pdf_fetch_approval=approve_pdf_fetch,
+            # Without a terminal nobody can answer, so the model is told to go on with an assumption
+            on_user_question=answer_in_terminal if sys.stdin.isatty() else None,
             workspace=workspace,
             skill_loader=skill_loader,
         )

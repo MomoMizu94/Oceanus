@@ -43,6 +43,7 @@ from agent_core.skills import add_skill_catalog, prepare_skill_prompt
 from agent_core.tools.registry import CORE_TOOLS, TOOL_REGISTRY
 from agent_core.web_approval_screen import WebApprovalScreen
 from agent_core.fetch_approval_screen import FetchApprovalScreen
+from agent_core.question_screen import QuestionScreen
 from agent_core.conversation_message import ConversationMessage
 from agent_core.activity_line import ActivityLine
 from agent_core.tool_progress import describe_tool_call
@@ -930,6 +931,19 @@ class OceanusApp(App, inherit_bindings=False):
     def request_fetch_approval(self, url: str) -> bool:
         return self.call_from_thread(self.show_fetch_approval, url)
 
+    def request_user_answer(self, question: str, options: list[str]) -> str | None:
+        # The task runs in its own thread, so the dialog is opened on the screen's thread
+        return self.call_from_thread(self.show_question, question, options)
+
+    async def show_question(self, question: str, options: list[str]) -> str | None:
+        """ Show the model's question and wait for the answer """
+        if self.cancel_event.is_set():
+            return None
+        answer = await self.push_screen_wait(QuestionScreen(question, options))
+        if self.cancel_event.is_set():
+            return None
+        return answer
+
     def on_select_changed(self, event: Select.Changed) -> None:
         """ Called when model selection changes. Updates model & header.
          Busy check rejects selection that was triggered after task start. """
@@ -1100,6 +1114,7 @@ class OceanusApp(App, inherit_bindings=False):
                 on_fetch_approval=self.request_fetch_approval,
                 on_render_approval=self.request_render_approval,
                 on_pdf_fetch_approval=self.request_pdf_fetch_approval,
+                on_user_question=self.request_user_answer,
                 attachments=attachments,
                 reasoning=reasoning,
                 permission_mode=permission_mode,

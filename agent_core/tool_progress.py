@@ -40,6 +40,7 @@ TOOL_VERBS = {
     "generate_image": ("Drawing", "Drew"),
     "load_skill": ("Loading the skill", "Loaded the skill"),
     "explore": ("Exploring", "Explored"),
+    "ask_user": ("Asking you:", "Asked you:"),
     "profile_csv": ("Profiling", "Profiled"),
     "analyze_csv": ("Analyzing", "Analyzed"),
     "lookup_csv_records": ("Looking up rows in", "Looked up rows in"),

@@ -68,6 +68,7 @@ def run_agent(
         image_profile: str = "",
         on_model_stream: Callable[[str, str], None] | None = None,
         on_tool_start: Callable[[str, object], None] | None = None,
+        on_user_question: Callable[[str, list[str]], str | None] | None = None,
         ) -> str | None:
     """ Run one task and return the model's final answer """
     # It returns None instead when queued user messages should take over.
@@ -79,6 +80,8 @@ def run_agent(
     # The events are "start", then "thinking" and "content" pieces, then "end".
     # The text of "end" is "kept" for a whole reply, or "discarded" when it was cancelled, cut off or failed.
     # on_tool_start(tool_name, arguments) runs just before a tool runs, after its arguments were checked.
+    # on_user_question(question, options) shows the model's question and returns the user's answer.
+    # It returns None when the user skips. Without it, the ask_user tool refuses.
 
     permission_mode = PermissionMode(permission_mode)
 
@@ -178,6 +181,15 @@ def run_agent(
 
     def request_fetch_approval(url: str) -> bool:
         return decide("web", on_fetch_approval, url)
+
+    def request_user_answer(question: str, options: list[str]) -> str | None:
+        # A cancelled task doesn't open the question, and an answer given after Esc is dropped
+        if cancel_requested():
+            return None
+        answer = on_user_question(question, options)
+        if cancel_requested():
+            return None
+        return answer
 
     if max_turns < 1:
         raise ValueError ("max_turns must be at least 1")
@@ -347,6 +359,7 @@ def run_agent(
         skill_loader=skill_loader,
         image_profile=image_profile,
         run_explorer=run_explorer,
+        answer_question=request_user_answer if on_user_question is not None else None,
         # current_prompts is newest first, so reverse it to keep the order the user wrote in
         user_request="\n\n".join(reversed(current_prompts)),
     )

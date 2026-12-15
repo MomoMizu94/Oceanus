@@ -109,6 +109,17 @@ class LoadSkillArguments(ToolArguments):
     name: str = Field(description="Skill name from the list of available skills.")
 
 
+class AskUserArguments(ToolArguments):
+    question: str = Field(
+        min_length=1, max_length=1000,
+        description="One short, direct question that ends with a question mark.",
+    )
+    options: list[str] = Field(
+        default=[], max_length=4,
+        description="Up to 4 short suggested answers. Put the one you recommend first. The user can also type their own.",
+    )
+
+
 class ExploreArguments(ToolArguments):
     question: str = Field(
         min_length=1, max_length=2000,

@@ -38,6 +38,9 @@ class ToolContext:
     image_profile: str = ""
     # Runs the explore tool's read-only helper and returns its report
     run_explorer: Callable[[str], str] | None = None
+    # Shows the model's question to the user and returns the answer, or None when skipped.
+    # It is None when nobody can answer, such as in a run without a terminal.
+    answer_question: Callable[[str, list[str]], str | None] | None = None
 
 
 def build_tool_arguments(model_arguments: object, runtime: dict[str, str], context: ToolContext) -> dict:
