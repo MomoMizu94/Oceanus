@@ -22,6 +22,10 @@ COMPACTION_TIMEOUT_SECONDS = 180
 # Otherwise the next few results would fill it again, and each clearing makes Ollama read
 # the whole context again. Below this share, a good number of turns fit before the next one.
 CLEARING_TARGET_SHARE = 0.7
+# A task may summarize again once this many model turns have passed since its last summary.
+# If the context fills sooner, the summary didn't free enough room, and summarizing
+# again would only repeat it. So the task stops instead.
+MIN_TURNS_BETWEEN_SUMMARIES = 5
 
 
 def compact_before_request(
@@ -30,7 +34,7 @@ def compact_before_request(
     *,
     model: str,
     reasoning: str | bool | None = None,
-    already_compacted: bool = False,
+    summary_allowed: bool = True,
     should_cancel: Callable[[], bool] | None = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> str | None:
@@ -38,7 +42,7 @@ def compact_before_request(
     # Returns "cleared" when old tool results were replaced by short notes,
     # "summarized" when older exchanges were replaced by a summary, or None when nothing changed.
     # Clearing comes first, because it needs no model call and keeps the conversation as it was.
-    # already_compacted means this task has already been summarized once.
+    # summary_allowed is False when this task summarized only a few turns ago.
     context_tokens = model_client.get_context_tokens(model)
     if context_tokens is None:
         return None
@@ -86,9 +90,9 @@ def compact_before_request(
             except model_client.RequestBudgetExceededError:
                 cleared_fits = False
             # Use the cleared context when it leaves plenty of room.
-            # After this task's one summary, any room at all will do.
+            # When a summary isn't allowed now, any room at all will do.
             plenty_of_room = cleared_tokens <= input_room * CLEARING_TARGET_SHARE
-            if cleared_fits and (plenty_of_room or already_compacted):
+            if cleared_fits and (plenty_of_room or not summary_allowed):
                 check_cancelled()
                 active_messages[:] = cleared_messages
                 if on_progress is not None:
@@ -102,8 +106,11 @@ def compact_before_request(
 
         # Otherwise summarize. The summary reads the results before clearing,
         # so it can keep facts from them that the model never wrote down.
-        if already_compacted:
-            raise ValueError("The context filled again after this task's one compaction attempt")
+        if not summary_allowed:
+            raise ValueError(
+                f"The context filled again less than {MIN_TURNS_BETWEEN_SUMMARIES} turns "
+                "after this task's last summary"
+            )
 
         selection = select_compaction_messages(active_messages)
         if not selection["to_summarize"]:

@@ -17,7 +17,7 @@ from agent_core.tools.explore import EXPLORE_MAX_TURNS, EXPLORE_TOOLS, load_expl
 from agent_core.skills import SkillLoader, previously_loaded_skills
 from agent_core.tools.reddit import RedditLookupScope
 from agent_core.shell_sandbox import ShellSandboxError
-from agent_core.compaction_runtime import compact_before_request
+from agent_core.compaction_runtime import MIN_TURNS_BETWEEN_SUMMARIES, compact_before_request
 from agent_core.model_profiles import get_model_profile
 from agent_core.thinking_budget import ThinkingBudget, ThinkingBudgetExceededError
 from agent_core.thinking_history import trim_old_thinking
@@ -375,8 +375,9 @@ def run_agent(
     # How many of the newest replies keep their thinking in each request, or None to send all of it
     recent_thinking_turns = get_model_profile(model)["recent_thinking_turns"]
 
-    # Each task may summarize its history once. Clearing old tool results doesn't count.
-    summarized_this_task = False
+    # The turn of this task's latest summary, or None before the first one.
+    # Clearing old tool results doesn't count as a summary.
+    last_summary_turn = None
     recovery_attempts = 0
     recovery_pending = False
     # True while the careful retry is on: thinking off, earlier thinking left out, extra guidance
@@ -425,13 +426,16 @@ def run_agent(
                 request_messages = build_recovery_request(request_messages, guidance=RECOVERY_STEP_GUIDANCE)
             # Every previous tool batch is complete before reaching this boundary
             # It returns "cleared", "summarized" or None when nothing changed
+            summary_allowed = True
+            if last_summary_turn is not None:
+                summary_allowed = turn - last_summary_turn >= MIN_TURNS_BETWEEN_SUMMARIES
             room_made = compact_before_request(
                 request_messages, request_schemas, model=model, reasoning=request_reasoning,
-                already_compacted=summarized_this_task,
+                summary_allowed=summary_allowed,
                 should_cancel=cancel_requested, on_progress=report_progress,
             )
             if room_made == "summarized":
-                summarized_this_task = True
+                last_summary_turn = turn
             compacted = room_made is not None
             if compacted and request_messages is not active_messages:
                 # Save the smaller context without temporary recovery or turn-budget instructions
