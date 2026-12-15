@@ -51,6 +51,8 @@ Distinguish completed actions from plans and unverified claims.
 Keep the scope of each test with its result. If only the command and exit status
 are known, preserve those and leave individual behaviors unconfirmed.
 Do not invent results or infer image contents. Omit private reasoning.
+images_left_out counts images a message had. You can't see them, so keep only
+what the messages themselves say about the images.
 Use short sections: Goals and constraints; Completed work; Findings and tests;
 Unfinished work and uncertainties.
 Return only the summary, at most {TARGET_COMPACTION_SUMMARY_CHARS} characters.
@@ -234,6 +236,15 @@ def select_compaction_messages(messages: list[dict], *, keep_recent_groups: int 
             latest_user_index = index
     # Marks where protected recent groups begin
     recent_start = max(0, len(groups) - keep_recent_groups)
+
+    # The current request starts after the model's last final reply, which has no tool calls.
+    # A follow-up sent during a task has no final reply before it,
+    # so the messages the task started with still belong to the current request.
+    current_request_start = 0
+    for index, group in enumerate(groups):
+        for message in group:
+            if message["role"] == "assistant" and not message.get("tool_calls"):
+                current_request_start = index + 1
     to_summarize = []
     to_keep = []
 
@@ -250,10 +261,14 @@ def select_compaction_messages(messages: list[dict], *, keep_recent_groups: int 
         if latest_user_index is None:
             keep_group = True
 
-        # A text summary can't replace the original image references
-        for message in group:
-            if message.get("attachments"):
-                keep_group = True
+        # A text summary can't replace an image the current request still needs.
+        # Images from earlier requests are summarized like any other message.
+        # Keeping those took a lot of room after every summary, and the model
+        # read them as new requests, because they came right after the summary.
+        if index >= current_request_start:
+            for message in group:
+                if message.get("attachments"):
+                    keep_group = True
 
         # Adds individual messages, keeps tool requests & results together
         if keep_group:
@@ -349,8 +364,11 @@ def build_compaction_request(
         for message in group:
             if message["role"] == "system":
                 raise ValueError("System instructions must stay outside summary candidates!")
-            if message.get("attachments"):
-                raise ValueError("Image attachments must stay outside summary candidates!")
+            # The summary request is text only, so the images are left out.
+            # A count still tells the summary model that images were there.
+            attachments = message.pop("attachments", None)
+            if attachments:
+                message["images_left_out"] = len(attachments)
 
             content = message.get("content")
             if content is not None and not isinstance(content, str):
