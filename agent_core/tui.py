@@ -4,6 +4,7 @@ from textual.screen import Screen
 from textual.widgets import OptionList, Select, Static, TextArea
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.binding import Binding
+from textual.events import Click
 from textual import work
 from functools import partial
 from importlib.resources import files
@@ -101,7 +102,15 @@ class OceanusApp(App, inherit_bindings=False):
     }
     #transcript-area { layers: greeting default; }
     #conversation.opening { layer: greeting; }
-    #conversation { height: 1fr; padding: 1 2; }
+    /* No scrollbar. The "more below" line says when the end is out of view. */
+    #conversation { height: 1fr; padding: 1 2; scrollbar-size-vertical: 0; }
+    /* "overlay: screen" takes the line out of the layout, so showing it doesn't shrink the
+       conversation and shift the text. The offset moves it up onto the conversation's last row. */
+    #more-below {
+        display: none; overlay: screen; offset: 0 -1; width: 100%; height: 1;
+        content-align: center middle; color: $text-accent; background: $panel;
+    }
+    #more-below:hover { background: $primary-muted; }
     #conversation > ConversationMessage { width: 1fr; }
     #activity { height: auto; max-height: 2; color: $text-muted; margin: 0 2; }
     #composer {
@@ -234,8 +243,13 @@ class OceanusApp(App, inherit_bindings=False):
             workspace_label.tooltip = f"{self.workspace}\nSession file: {self.session_path}"
             yield workspace_label
         with Vertical(id="transcript-area"):
-            with VerticalScroll(id="conversation", classes="opening"):
+            # Tab skips the conversation. Moving focus into it scrolled to the focused entry,
+            # which could jump far up a long conversation. Clicks still reach its entries.
+            with VerticalScroll(
+                id="conversation", classes="opening", can_focus=False, can_focus_children=False,
+            ):
                 yield GreetingPortrait()
+            yield Static("↓ More below", id="more-below", markup=False)
             yield CommandMenu(id="command-menu")
         yield ActivityLine(id="activity")
         with VerticalScroll(id="pending-prompts") as pending:
@@ -265,6 +279,11 @@ class OceanusApp(App, inherit_bindings=False):
         for control in self.query("#model-controls Select"):
             self.watch(control, "expanded", partial(self.selector_toggled, control), init=False)
         self.set_interval(1.0, self.reload_wal_theme)
+        # Show or hide the "more below" line whenever the view or the content moves
+        conversation = self.query_one("#conversation", VerticalScroll)
+        self.watch(conversation, "scroll_y", self.check_more_below_soon, init=False)
+        self.watch(conversation, "virtual_size", self.check_more_below_soon, init=False)
+        self.watch(conversation, "size", self.check_more_below_soon, init=False)
         # About ten screen updates a second keep up with the model without slowing the screen
         self.set_interval(0.1, self.show_stream_pieces)
         self.sub_title = "Loading Ollama models..."
@@ -307,6 +326,34 @@ class OceanusApp(App, inherit_bindings=False):
         task_input.disabled = False
         self.sub_title = self.model
         task_input.focus()
+
+    def check_more_below_soon(self, _value=None) -> None:
+        # Sizes change in steps while the screen lays itself out.
+        # Checking after the next screen update reads the settled sizes.
+        self.call_after_refresh(self.update_more_below)
+
+    def update_more_below(self) -> None:
+        """ Show the "more below" line only while the end of the conversation is out of view """
+        conversation = self.query_one("#conversation", VerticalScroll)
+        more_below = self.query_one("#more-below", Static)
+        # The greeting screen has nothing below it
+        greeting_shown = conversation.has_class("opening")
+        more_below.display = not greeting_shown and not conversation.is_vertical_scroll_end
+
+    def on_click(self, event: Click) -> None:
+        # The input box is taller than its one line of text.
+        # A click on its frame or on the "›" mark also starts typing.
+        clicked = event.widget
+        if clicked is None:
+            return
+        if clicked.id in ("composer", "prompt-mark"):
+            editor = self.query_one("#task-input", PromptEditor)
+            if not editor.disabled:
+                editor.focus()
+        elif clicked.id == "more-below":
+            conversation = self.query_one("#conversation", VerticalScroll)
+            conversation.scroll_end(animate=False)
+            conversation.anchor()
 
     def reload_wal_theme(self) -> None:
         new_theme = load_wal_theme(self.wal_path)
