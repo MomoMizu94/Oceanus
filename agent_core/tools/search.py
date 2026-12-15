@@ -128,17 +128,24 @@ def search_files(
             return False
         return on_search_approval(resolved_path, query, pattern) is True
 
-    directory = resolve_workspace_path(
+    target = resolve_workspace_path(
         path,
         workspace_root,
         operation="search",
         on_file_approval=(request_approval if on_search_approval is not None else None)
     )
 
-    collected = _collect_search_files(directory, pattern)
+    # Models often pass the one file they want to search. Search just that file then.
+    # The safety checks above already covered it, so the filename pattern isn't needed.
+    if target.is_file():
+        collected = {"files": [target], "skipped": [], "truncated": False}
+        directory = target.parent
+    else:
+        collected = _collect_search_files(target, pattern)
+        directory = target
 
     result = {
-        "path": str(directory),
+        "path": str(target),
         "query": query,
         "pattern": pattern,
         "matches": [],

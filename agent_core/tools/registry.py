@@ -223,6 +223,7 @@ TOOL_REGISTRY = {
         "structured_result": True,
         "description": (
             "Search literal, case-sensitive text recursively in UTF-8 files. "
+            "path can be a directory or a single file. "
             "Match pattern against each basename; do not follow child symlinks. "
             "Skips protected paths and generated directories; .gitignore is not applied. "
             "Limits include depth, total entries, per-file bytes, matches, and skips. "
