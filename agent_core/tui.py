@@ -138,6 +138,9 @@ class OceanusApp(App, inherit_bindings=False):
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
         Binding("escape", "interrupt_conversation", "Cancel task", show=False),
+        # The input box would use these keys to move its cursor, so the app takes them first
+        Binding("pageup", "scroll_conversation_page(-1)", "Scroll up", show=False, priority=True),
+        Binding("pagedown", "scroll_conversation_page(1)", "Scroll down", show=False, priority=True),
     ]
 
     # Style
@@ -253,6 +256,8 @@ class OceanusApp(App, inherit_bindings=False):
     def __init__(self) -> None:
         """ App state initialization """
         super().__init__()
+        # Lines that one turn of the mouse wheel scrolls. Textual's default is 2.
+        self.scroll_sensitivity_y = 4.0
 
         # Load wallpaper palette before building the interface
         self.wal_path = Path.home() / ".cache" / "wal" / "colors.json"
@@ -1565,6 +1570,21 @@ class OceanusApp(App, inherit_bindings=False):
         thinking = message.get("reasoning_content")
         if isinstance(thinking, str) and thinking.strip():
             self.mount_entry(StreamedReply(expand_thinking=self.expand_thinking, saved_thinking=thinking))
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """ Leave Page Up and Page Down to a dialog or picker while one is open """
+        # When this returns False, Textual passes the key on to the open dialog
+        if action == "scroll_conversation_page":
+            return len(self.screen_stack) == 1
+        return True
+
+    def action_scroll_conversation_page(self, direction: int) -> None:
+        """ Scroll the conversation one page up (-1) or down (1) """
+        conversation = self.query_one("#conversation", VerticalScroll)
+        if direction < 0:
+            conversation.scroll_page_up(animate=False)
+        else:
+            conversation.scroll_page_down(animate=False)
 
     def action_interrupt_conversation(self) -> None:
         if len(self.screen_stack) == 1:
