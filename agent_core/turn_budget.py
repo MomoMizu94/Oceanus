@@ -14,11 +14,23 @@ PROGRESS_REMINDER = (
     "and what you are checking next. If the task is finished, give the final answer."
 )
 
+# The app stops a task between tool calls when the user sends a message, then starts
+# again with that message. Without this note, Qwen treated a quick question such as
+# "How long until you're done?" as the whole request and ended the work after answering.
+ANSWER_THEN_CONTINUE_NOTE = (
+    "The user sent their latest message while you were still working on their earlier "
+    "request, and that work isn't finished. If the message is a question or a comment, "
+    "answer it in a sentence or two and keep working on the earlier request in the same "
+    "reply, with tool calls. If it changes the plan or asks you to stop, follow it instead."
+)
+
 
 def build_turn_budget_request(
     messages: list[dict], turn: int, max_turns: int, *, progress_due: bool = False,
-    first_edit_done: bool = False,
+    first_edit_done: bool = False, answer_then_continue: bool = False,
 ) -> list[dict]:
+    # answer_then_continue is True until the model first replies to a message
+    # the user sent while a task was still running
     tool_turns_left = max_turns - turn
     guidance = ""
     if tool_turns_left == 0:
@@ -53,6 +65,8 @@ def build_turn_budget_request(
             "the change elsewhere. Use the smallest check that asserts the expected outcome."
         )
         guidance = (guidance + "\n\n" + reminder).strip()
+    if answer_then_continue and tool_turns_left > 0:
+        guidance = (guidance + "\n\n" + ANSWER_THEN_CONTINUE_NOTE).strip()
     if not guidance:
         return messages
     return add_runtime_note(messages, guidance)

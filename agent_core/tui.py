@@ -936,7 +936,8 @@ class OceanusApp(App, inherit_bindings=False):
         if rows:
             panel.scroll_end(animate=False)
 
-    def start_messages(self, messages: list[dict]) -> None:
+    def start_messages(self, messages: list[dict], *, continues_unfinished_task: bool = False) -> None:
+        # continues_unfinished_task is True when these messages stopped a task halfway
         self.cancel_event.clear()
         self.busy = True
         self.query_one("#model-select", Select).disabled = True
@@ -967,6 +968,7 @@ class OceanusApp(App, inherit_bindings=False):
             active_messages=deepcopy(self.active_messages),
             max_turns=max_turns,
             image_profile=image_profile,
+            continues_unfinished_task=continues_unfinished_task,
         )
 
     def report_progress(self, message: str) -> None:
@@ -1214,6 +1216,7 @@ class OceanusApp(App, inherit_bindings=False):
         active_messages: list[dict] | None = None,
         max_turns: int = DEFAULT_MAX_TURNS,
         image_profile: str = "",
+        continues_unfinished_task: bool = False,
     ) -> None:
         """ Runs the prompt. Executed in a background thread. """
         if active_messages is None:
@@ -1276,6 +1279,7 @@ class OceanusApp(App, inherit_bindings=False):
                 skill_loader=skill_loader,
                 image_profile=image_profile,
                 on_model_stream=self.report_model_stream,
+                continues_unfinished_task=continues_unfinished_task,
             )
         except Exception as error:
             message = f"{type(error).__name__}: {error}"
@@ -1334,7 +1338,9 @@ class OceanusApp(App, inherit_bindings=False):
                 and (last_reply.get("content") or "") == message
             )
             if not failed and not self.cancel_event.is_set() and (message is None or answered):
-                self.start_messages(pending)
+                # The loop returns no message when it stopped between tool calls for these messages.
+                # The work it was doing isn't finished, so the next task is told to go on with it.
+                self.start_messages(pending, continues_unfinished_task=message is None)
                 return
             for item in pending:
                 self.write_message(item["content"], kind="user", heading="Unsent follow-up",

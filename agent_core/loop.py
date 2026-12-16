@@ -69,6 +69,7 @@ def run_agent(
         on_model_stream: Callable[[str, str], None] | None = None,
         on_tool_start: Callable[[str, object], None] | None = None,
         on_user_question: Callable[[str, list[str]], str | None] | None = None,
+        continues_unfinished_task: bool = False,
         ) -> str | None:
     """ Run one task and return the model's final answer """
     # It returns None instead when queued user messages should take over.
@@ -82,6 +83,8 @@ def run_agent(
     # on_tool_start(tool_name, arguments) runs just before a tool runs, after its arguments were checked.
     # on_user_question(question, options) shows the model's question and returns the user's answer.
     # It returns None when the user skips. Without it, the ask_user tool refuses.
+    # continues_unfinished_task is True when the user's message stopped an earlier task halfway.
+    # The model is then told to answer briefly and keep working on that task.
 
     permission_mode = PermissionMode(permission_mode)
 
@@ -389,6 +392,8 @@ def run_agent(
     reasoning_after_retry = reasoning
     recent_outcomes: deque[str] = deque(maxlen=PROGRESS_AFTER_TOOL_CALLS)
     first_edit_turn = None
+    # The note about the unfinished task stays until the model's first reply
+    followup_unanswered = continues_unfinished_task
 
     for turn in range(1, max_turns + 1):
         report_progress(f"This is model turn: {turn}/{max_turns}")
@@ -410,6 +415,7 @@ def run_agent(
             request_messages = build_turn_budget_request(
                 context, turn, max_turns, progress_due=progress_due,
                 first_edit_done=first_edit_turn == turn - 1,
+                answer_then_continue=followup_unanswered,
             )
             # If the model loaded a skill in its last turn, the skill's tools appear from now on
             request_tools = current_tools()
@@ -530,6 +536,7 @@ def run_agent(
 
         # Preserve agent's tool requests before adding to result
         append_message(reply.model_dump(exclude_none=True))
+        followup_unanswered = False
 
         # If no tool requests -> task finished (+ save failure)
         if not reply.tool_calls:
