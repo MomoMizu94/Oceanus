@@ -3,6 +3,8 @@
 # notify-send shows the notification. With buttons, it waits until one is pressed
 # or the notification closes, then prints the pressed button's name.
 from collections.abc import Callable
+from importlib.resources import files
+from pathlib import Path
 import shutil
 import subprocess
 
@@ -12,6 +14,15 @@ APP_NAME = "Oceanus"
 NOT_SHOWN = "not shown"
 # Without buttons, notify-send returns at once. This only guards against a stuck call.
 QUICK_WAIT_SECONDS = 10
+
+
+def notification_image() -> Path | None:
+    """ Return the start screen's picture, which notifications show beside their text """
+    # The picture ships inside the package. notify-send needs it as a file on disk.
+    picture = Path(str(files("agent_core").joinpath("assets", "greeting.png")))
+    if not picture.is_file():
+        return None
+    return picture
 
 
 def notify(
@@ -29,6 +40,10 @@ def notify(
     command = [path, f"--app-name={APP_NAME}", f"--urgency={urgency}"]
     if expire_seconds is not None:
         command.append(f"--expire-time={expire_seconds * 1000}")
+    # A file path as the icon makes most notification servers show that picture
+    picture = notification_image()
+    if picture is not None:
+        command.append(f"--icon={picture}")
     for name, text in (actions or {}).items():
         command.append(f"--action={name}={text}")
     command += [summary, body]

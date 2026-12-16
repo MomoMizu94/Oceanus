@@ -13,11 +13,16 @@ class QuestionScreen(ModalScreen[str | None]):
 
     # The dialog returns the answer's text, or None when the user skips the question.
     # Number keys pick a suggested answer. While the text field has the focus, they type instead.
+    # Up and Down move between the suggested answers and the text field, and Enter picks.
     BINDINGS = [
         Binding("1", "choose(0)", show=False),
         Binding("2", "choose(1)", show=False),
         Binding("3", "choose(2)", show=False),
         Binding("4", "choose(3)", show=False),
+        # The answers sit in a scrolling area that would use these keys to scroll.
+        # Priority lets the dialog take them first.
+        Binding("up", "move_focus(-1)", show=False, priority=True),
+        Binding("down", "move_focus(1)", show=False, priority=True),
         Binding("escape", "skip", "Skip"),
     ]
 
@@ -110,6 +115,22 @@ class QuestionScreen(ModalScreen[str | None]):
         answer = event.value.strip()
         if answer:
             self.dismiss(answer)
+
+    def action_move_focus(self, step: int) -> None:
+        """ Move the focus to the next or previous answer, going round at the ends """
+        stops = []
+        for index in range(len(self.options)):
+            stops.append(self.query_one(f"#option-{index}", Button))
+        stops.append(self.query_one("#question-answer", Input))
+        if self.focused in stops:
+            position = stops.index(self.focused)
+            next_position = (position + step) % len(stops)
+        elif step > 0:
+            # The Skip button has the focus, so Down starts again from the top
+            next_position = 0
+        else:
+            next_position = len(stops) - 1
+        stops[next_position].focus()
 
     def action_choose(self, index: int) -> None:
         if index < len(self.options):

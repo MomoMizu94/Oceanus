@@ -128,6 +128,16 @@ def notification_body(text: str) -> str:
     return html.escape(first_line, quote=False)
 
 
+def has_text_below_view(conversation: VerticalScroll) -> bool:
+    """ Tell whether part of the conversation is below what the screen shows """
+    # A conversation shorter than the screen fits whole, so nothing is below it.
+    # Textual then keeps it at the bottom with a negative scroll position.
+    # Its own is_vertical_scroll_end check would say False, as if text were below.
+    if conversation.max_scroll_y == 0:
+        return False
+    return conversation.scroll_offset.y < conversation.max_scroll_y
+
+
 class OceanusApp(App, inherit_bindings=False):
     """ A terminal interface (TUI) for Oceanus """
 
@@ -421,7 +431,7 @@ class OceanusApp(App, inherit_bindings=False):
         more_below = self.query_one("#more-below", Static)
         # The greeting screen has nothing below it
         greeting_shown = conversation.has_class("opening")
-        more_below.display = not greeting_shown and not conversation.is_vertical_scroll_end
+        more_below.display = not greeting_shown and has_text_below_view(conversation)
 
     def on_click(self, event: Click) -> None:
         # The input box is taller than its one line of text.
@@ -483,7 +493,7 @@ class OceanusApp(App, inherit_bindings=False):
         if self.mount_before is not None:
             self.earlier_mounts.append(conversation.mount(entry, before=self.mount_before))
             return
-        follow_output = conversation.is_vertical_scroll_end
+        follow_output = not has_text_below_view(conversation)
         conversation.mount(entry)
 
         # Follow later layout changes while at the bottom
@@ -570,7 +580,9 @@ class OceanusApp(App, inherit_bindings=False):
             # Keep the entry that was at the top where it was, after the new entries got their size.
             # The layout sometimes needs a second screen update, so the scroll is repeated once.
             for _ in range(2):
-                await self.wait_for_refresh()
+                # Textual gives the app no waiting task of its own outside tests.
+                # The app's wait_for_refresh() fails there, so the conversation waits instead.
+                await conversation.wait_for_refresh()
                 conversation.scroll_to_widget(first_shown, top=True, animate=False, immediate=True)
 
     def write_user_message(self, text: str, attachments=None) -> None:
