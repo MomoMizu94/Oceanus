@@ -80,19 +80,8 @@ def workspace_sessions(directory: Path, workspace: Path) -> list[tuple[Path, Ses
     return rows
 
 
-def any_sessions(paths: list[Path]) -> list[tuple[Path, SessionSummary | None]]:
-    """ Read every listed conversation. A damaged one gets None and keeps its place. """
-    rows = []
-    for path in paths:
-        try:
-            rows.append((path, read_session_summary(path)))
-        except (ValueError, OSError, RuntimeError):
-            rows.append((path, None))
-    return rows
-
-
 class SessionPicker(ModalScreen[Path | None]):
-    """ Return selected session path, or None when cancelled """
+    """ List this folder's saved conversations and return the chosen one, or None """
 
     BINDINGS = [
         ("escape", "cancel", "Cancel"),
@@ -136,26 +125,24 @@ class SessionPicker(ModalScreen[Path | None]):
     }}
     """
 
-    def __init__(
-        self, paths: list[Path], *, directory: Path | None = None, workspace: Path | None = None,
-        open_path: Path | None = None,
-    ) -> None:
+    def __init__(self, *, directory: Path, workspace: Path, open_path: Path | None = None) -> None:
         """ Session screen initialization """
         super().__init__()
-        self.paths = paths
+        # The saved conversations, in the order of the rows. They're read when the list opens.
+        self.paths: list[Path] = []
         self.directory = directory
         self.workspace = workspace
         # The conversation shown in the app right now. It can't be deleted.
         self.open_path = open_path
         # The row waiting for y or n after Delete was pressed
         self.pending_delete: int | None = None
-        self.default_hint = "↑↓ choose   Enter open   Del delete   Esc close"
+        self.default_hint = "↑↓ choose   Enter resume   Del delete   Esc close"
         # The text under the list for each conversation, filled in once it's read
         self.details: dict[Path, str] = {}
 
     def compose(self) -> ComposeResult:
         with Vertical(id="session-dialog"):
-            yield Static("Continue a conversation in this folder" if self.workspace else "Open a conversation")
+            yield Static("Continue a conversation in this folder")
             yield OptionList(id="session-list")
             yield Static("", id="session-detail", markup=False)
             yield Static(self.default_hint, id="session-hint", markup=False)
@@ -164,16 +151,8 @@ class SessionPicker(ModalScreen[Path | None]):
         options = self.query_one("#session-list", OptionList)
         options.focus()
         hint = self.query_one("#session-hint", Static)
-        if self.workspace is not None and self.directory is not None:
-            hint.update("Reading this folder's conversations…")
-            self.load_workspace_sessions(options, hint)
-            return
-        # The rows appear at once, so the list can be used while the files are read
-        for path in self.paths:
-            options.add_option(list_row("", path.name, width=WHEN_WIDTH))
-        if self.paths:
-            options.highlighted = 0
-            self.load_any_sessions(options)
+        hint.update("Reading this folder's conversations…")
+        self.load_workspace_sessions(options, hint)
 
     @work
     async def load_workspace_sessions(self, options: OptionList, hint: Static) -> None:
@@ -189,31 +168,10 @@ class SessionPicker(ModalScreen[Path | None]):
             self.details[path] = describe_session(path, summary)
         if rows:
             options.highlighted = 0
-            self.default_hint = "↑↓ choose   Enter resume   Del delete   Esc close"
             hint.update(self.default_hint)
             self.show_detail(0)
         else:
             hint.update("No saved conversations in this folder. Esc closes this list.")
-
-    @work
-    async def load_any_sessions(self, options: OptionList) -> None:
-        """ Replace each placeholder row with the conversation's time and first prompt """
-        rows = await asyncio.to_thread(any_sessions, list(self.paths))
-        now = datetime.now()
-        for path, summary in rows:
-            # A row deleted while the files were read is skipped
-            if path not in self.paths:
-                continue
-            index = self.paths.index(path)
-            if summary is None:
-                row = list_row("", f"Couldn't read {path.name}", width=WHEN_WIDTH)
-                self.details[path] = f"{path.name} is damaged or unreadable."
-            else:
-                row = list_row(when_label(summary.modified, now), summary.title, width=WHEN_WIDTH)
-                self.details[path] = describe_session(path, summary)
-            options.replace_option_prompt_at_index(index, row)
-        if options.highlighted is not None:
-            self.show_detail(options.highlighted)
 
     def show_detail(self, index: int) -> None:
         """ Show the highlighted conversation's whole first prompt and where it ran """
@@ -243,7 +201,7 @@ class SessionPicker(ModalScreen[Path | None]):
         """ Ask before deleting the highlighted conversation """
         index = self.query_one("#session-list", OptionList).highlighted
         hint = self.query_one("#session-hint", Static)
-        if index is None or index >= len(self.paths) or self.directory is None:
+        if index is None or index >= len(self.paths):
             return
         path = self.paths[index]
         if self.open_path is not None and path.resolve() == self.open_path.resolve():

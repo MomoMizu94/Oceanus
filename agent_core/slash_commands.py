@@ -26,7 +26,6 @@ COMMANDS = {
     "imagemodel": "Choose the image model",
     "digest": "Write a digest, such as /digest market",
     "thinking": "Start thinking blocks open or folded",
-    "open": "Open a session from any workspace",
     "cancel": "Interrupt the active task",
     "exit": "Exit Oceanus",
 }

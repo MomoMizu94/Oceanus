@@ -30,7 +30,6 @@ from agent_core.memory.recovery import (
     new_session_path, prepare_recovery_messages,
 )
 from agent_core.shell_sandbox import validate_workspace_root
-from agent_core.workspace_screen import WorkspaceScreen
 from agent_core.session_picker import SessionPicker
 from agent_core.slash_commands import COMMANDS, CommandMenu
 from agent_core.model_client import DEFAULT_MODEL
@@ -715,7 +714,6 @@ class OceanusApp(App, inherit_bindings=False):
             return
         actions = {
             "exit": self.action_quit, "continue": self.action_continue_session,
-            "open": self.action_open_session,
             "cancel": self.action_cancel_task, "skills": editor.action_choose_skill,
             "save": self.retry_session_save, "thinking": self.toggle_thinking,
         }
@@ -1377,56 +1375,15 @@ class OceanusApp(App, inherit_bindings=False):
         if self.busy or editor.paste_pending:
             self.notify("Wait for the current operation before switching conversations.")
             return
-        workspace = self.workspace.resolve()
-
-        def resume_here(path: Path | None) -> None:
-            self.restore_session(path, required_workspace=workspace)
-
         picker = SessionPicker(
-            [], directory=self.session_path.parent, workspace=workspace, open_path=self.session_path,
+            directory=self.session_path.parent,
+            workspace=self.workspace.resolve(),
+            open_path=self.session_path,
         )
-        self.push_screen(picker, resume_here)
-
-    def action_open_session(self) -> None:
-        # Do not open another picker over an existing dialog
-        if len(self.screen_stack) > 1:
-            return
-
-        if self.busy:
-            self.notify("Wait for the current task to finish before opening a session.")
-            return
-
-        task_input = self.query_one("#task-input", PromptEditor)
-
-        if task_input.paste_pending:
-            self.notify("Wait for the image paste to finish before opening a session.")
-            return
-
-        if self.conversation_history or task_input.text:
-            self.notify(
-                "Use /continue to switch conversations here. Open other workspaces from a fresh TUI."
-            )
-            return
-
-        try:
-            paths = [
-                path
-                for path in self.session_path.parent.glob("*json")
-                if path.is_file()
-            ]
-            paths.sort(key=lambda path: path.stat().st_mtime, reverse=True)
-        except OSError as error:
-            self.notify(f"Could not list sessions: {error}", severity="error")
-            return
-
-        if not paths:
-            self.notify("No saved sessions found.")
-            return
-
-        picker = SessionPicker(paths, directory=self.session_path.parent, open_path=self.session_path)
         self.push_screen(picker, self.restore_session)
 
-    def restore_session(self, path: Path | None, *, required_workspace: Path | None = None) -> None:
+    def restore_session(self, path: Path | None) -> None:
+        """ Open a saved conversation from this folder """
         if path is None:
             return
 
@@ -1436,27 +1393,20 @@ class OceanusApp(App, inherit_bindings=False):
 
         try:
             path = path.resolve()
-            if required_workspace is not None and path == self.session_path and self.conversation_history:
+            if path == self.session_path and self.conversation_history:
                 self.notify("This conversation is already open.")
                 return
             history, active_messages, workspace = load_recovery_session(path)
             if not history:
                 raise ValueError("This session is empty!")
-            if required_workspace is not None:
-                if workspace is None or workspace.resolve() != required_workspace:
-                    raise ValueError("This conversation belongs to a different workspace.")
-                if path != self.session_path and self.conversation_history:
-                    self.preserve_outgoing_session()
+            # The /continue list shows only this folder's conversations.
+            # Checking again here catches a file that changed after the list was read.
+            if workspace is None or workspace.resolve() != self.workspace.resolve():
+                raise ValueError("This conversation belongs to a different workspace.")
+            if path != self.session_path and self.conversation_history:
+                self.preserve_outgoing_session()
         except (OSError, ValueError, RuntimeError) as error:
             self.notify(f"Could not open session: {error}", severity="error")
-            return
-
-        if workspace is None:
-            def choose_workspace(selected: Path | None) -> None:
-                if selected is not None:
-                    self.apply_session(path, history, selected, active_messages=active_messages)
-
-            self.push_screen(WorkspaceScreen(self.workspace), choose_workspace)
             return
 
         self.apply_session(path, history, workspace, active_messages=active_messages)
