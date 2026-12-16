@@ -43,6 +43,23 @@ class FeedSettings(StrictSettings):
         return url
 
 
+class NewsletterSettings(StrictSettings):
+    # A WordPress site that publishes its newsletters as pages.
+    # A site's RSS feed lists only posts, so it never shows these pages.
+    name: str = Field(min_length=1, max_length=80)
+    # The site's address, such as "https://www.lynalden.com"
+    site: str = Field(max_length=200)
+    # Only pages whose address ends with this count as newsletters
+    page_ending: str = Field("-newsletter", min_length=1, max_length=40)
+
+    @field_validator("site")
+    @classmethod
+    def require_https_site(cls, site: str) -> str:
+        if not site.startswith("https://"):
+            raise ValueError("newsletter sites must start with https://")
+        return site.rstrip("/")
+
+
 class CryptoSettings(StrictSettings):
     # CoinGecko's own ids, as shown on each coin's CoinGecko page
     coins: list[str] = Field(min_length=1, max_length=20)
@@ -115,6 +132,8 @@ class DigestSettings(StrictSettings):
     # News older than this is left out. On Mondays the limit reaches back over the weekend.
     max_age_hours: int = Field(24, ge=1, le=168)
     feeds: list[FeedSettings] = Field(default_factory=list, max_length=40)
+    # The newest newsletter of each site goes into every snapshot until a newer one comes out
+    newsletters: list[NewsletterSettings] = Field(default_factory=list, max_length=5)
     crypto: CryptoSettings | None = None
     exchange_rates: ExchangeRateSettings | None = None
     # Prices charted every day, from Twelve Data. They need the TWELVE_DATA_API_KEY variable.

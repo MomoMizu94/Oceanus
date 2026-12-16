@@ -15,7 +15,8 @@ from agent_core.digest.mentions import chart_mentions
 from agent_core.digest.page import build_page
 from agent_core.digest.settings import DigestSettings, settings_folder
 from agent_core.digest.snapshot import (
-    collect_snapshot, count_problems, load_snapshot, save_snapshot, snapshot_path, write_text_safely,
+    collect_snapshot, count_problems, earlier_reports, load_snapshot, mark_new_newsletters, save_snapshot,
+    snapshot_path, write_text_safely,
 )
 from agent_core.digest.writer import choose_model, report_path, write_report
 
@@ -42,6 +43,15 @@ def describe_snapshot(snapshot: dict) -> list[str]:
             lines.append(f"{feed['name']}: {len(feed['items'])} items")
         else:
             lines.append(f"{feed['name']}: failed, {feed['error']}")
+    for newsletter in snapshot.get("newsletters", []):
+        if newsletter["status"] != "ok":
+            lines.append(f"{newsletter['name']}: failed, {newsletter['error']}")
+        elif newsletter["page"] is None:
+            lines.append(f"{newsletter['name']}: none found among the site's newest pages")
+        else:
+            page = newsletter["page"]
+            freshness = "new" if page.get("new") else "shown in an earlier report"
+            lines.append(f"{newsletter['name']}: {page['title']}, {freshness}")
     crypto = snapshot.get("crypto")
     if crypto is not None:
         if crypto["status"] == "ok":
@@ -78,6 +88,7 @@ def collect_step(
     """ Collect and save today's snapshot, and return its path and how many sources worked """
     say("Collecting the sources...")
     snapshot = collect_snapshot(name, settings, now=now, sleep=sleep)
+    mark_new_newsletters(snapshot, earlier_reports(name, settings, now))
     path = snapshot_path(name, settings, now)
     save_snapshot(snapshot, path)
     for line in describe_snapshot(snapshot):

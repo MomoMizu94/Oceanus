@@ -32,6 +32,10 @@ DOWNLOAD_TIMEOUT_SECONDS = 20
 MAX_DOWNLOAD_BYTES = 3_000_000
 MAX_TITLE_CHARS = 300
 MAX_SUMMARY_CHARS = 600
+# A newsletter is kept whole up to this length. Lyn Alden's December 2026 issue had 28,000.
+MAX_NEWSLETTER_CHARS = 60_000
+# How many of a WordPress site's newest pages are read. The site allows at most 100.
+WORDPRESS_PAGE_COUNT = 30
 
 
 def download(
@@ -75,22 +79,24 @@ BLOCK_TAGS = frozenset({"p", "br", "div", "li", "ul", "ol", "h1", "h2", "h3", "h
 class TextExtractor(HTMLParser):
     """ Collect the visible text of an HTML snippet """
 
-    def __init__(self):
+    def __init__(self, block_separator: str = " "):
         super().__init__(convert_charrefs=True)
         self.pieces = []
         self.skipping = 0
+        # What goes between blocks such as paragraphs: a space, or a line break to keep them apart
+        self.block_separator = block_separator
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
             self.skipping += 1
         elif tag in BLOCK_TAGS:
-            self.pieces.append(" ")
+            self.pieces.append(self.block_separator)
 
     def handle_endtag(self, tag):
         if tag in ("script", "style") and self.skipping:
             self.skipping -= 1
         elif tag in BLOCK_TAGS:
-            self.pieces.append(" ")
+            self.pieces.append(self.block_separator)
 
     def handle_data(self, data):
         if not self.skipping:
@@ -108,6 +114,23 @@ def plain_text(text: str, limit: int) -> str:
     if len(single_line) > limit:
         single_line = single_line[:limit].rstrip() + "…"
     return single_line
+
+
+def article_text(text: str, limit: int) -> str:
+    """ Turn a long HTML page into plain text that keeps one line per paragraph """
+    extractor = TextExtractor(block_separator="\n")
+    extractor.feed(text)
+    extractor.close()
+    lines = []
+    for line in "".join(extractor.pieces).split("\n"):
+        # Collapse repeated spaces inside the line, and skip lines left empty
+        single_spaced = re.sub(r"\s+", " ", line).strip()
+        if single_spaced:
+            lines.append(single_spaced)
+    joined = "\n".join(lines)
+    if len(joined) > limit:
+        joined = joined[:limit].rstrip() + "…"
+    return joined
 
 
 def local_name(tag: str) -> str:
@@ -205,6 +228,68 @@ def parse_feed(data: bytes, *, max_items: int, newer_than: datetime) -> list[dic
     dated_items.sort(key=lambda pair: pair[0], reverse=True)
     items = [item for _, item in dated_items] + undated_items
     return items[:max_items]
+
+
+def wordpress_pages_url(site: str) -> str:
+    """ Return the address that lists a WordPress site's newest pages with their text """
+    query = urlencode({
+        "orderby": "date",
+        "order": "desc",
+        "per_page": WORDPRESS_PAGE_COUNT,
+        # Only the parts the digest uses, so the answer stays small
+        "_fields": "date_gmt,slug,link,title,content",
+    })
+    return f"{site}/wp-json/wp/v2/pages?{query}"
+
+
+def read_newsletter_page(page: dict, page_ending: str) -> dict | None:
+    """ Return one WordPress page as a newsletter, or None if it isn't one """
+    slug = page.get("slug")
+    if not isinstance(slug, str) or not slug.endswith(page_ending):
+        return None
+    content = page.get("content")
+    title = page.get("title")
+    link = page.get("link")
+    if not isinstance(content, dict) or not isinstance(title, dict):
+        return None
+    if not isinstance(link, str) or not link.startswith("https://"):
+        return None
+    text = article_text(str(content.get("rendered", "")), MAX_NEWSLETTER_CHARS)
+    # A paywalled page shows no text, and a page without text has nothing to report
+    if not text:
+        return None
+    # WordPress gives date_gmt in UTC without a time zone, which parse_date takes as UTC
+    published = parse_date(str(page.get("date_gmt", "")))
+    if published is None:
+        return None
+    return {
+        "title": plain_text(str(title.get("rendered", "")), MAX_TITLE_CHARS) or slug,
+        "link": drop_tracking(link),
+        "published": published.astimezone(timezone.utc).isoformat(timespec="minutes"),
+        "text": text,
+    }
+
+
+def parse_newest_newsletter(data: bytes, page_ending: str) -> dict | None:
+    """ Return the newest page whose address ends with page_ending, or None when there is none """
+    try:
+        pages = json.loads(data)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"the page list isn't JSON: {error}") from None
+    if not isinstance(pages, list):
+        raise ValueError("the page list isn't a JSON list")
+
+    newest = None
+    for page in pages:
+        if not isinstance(page, dict):
+            continue
+        newsletter = read_newsletter_page(page, page_ending)
+        if newsletter is None:
+            continue
+        # The times are all in UTC and written the same way, so they sort as text
+        if newest is None or newsletter["published"] > newest["published"]:
+            newest = newsletter
+    return newest
 
 
 def pair_rate(euro_rates: dict[str, float], pair: str) -> float | None:

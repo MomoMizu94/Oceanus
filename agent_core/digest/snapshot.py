@@ -13,8 +13,8 @@ import time
 from agent_core.digest.settings import DigestSettings
 from agent_core.digest.sources import (
     ECB_RATES_URL, TWELVE_DATA_KEY_VARIABLE, TWELVE_DATA_REQUESTS_PER_MINUTE, crypto_price_url, download,
-    parse_crypto_prices, parse_exchange_rates, parse_feed, parse_time_series, time_series_url,
-    twelve_data_headers,
+    parse_crypto_prices, parse_exchange_rates, parse_feed, parse_newest_newsletter, parse_time_series,
+    time_series_url, twelve_data_headers, wordpress_pages_url,
 )
 
 
@@ -23,6 +23,8 @@ MONDAY = 0
 WEEKEND_EXTRA_HOURS = 48
 # A little over a minute, so the next requests fall in a new minute of Twelve Data's limit
 RATE_LIMIT_PAUSE_SECONDS = 62
+# A newsletter counts as new until one of this many earlier reports links to it
+EARLIER_REPORTS_CHECKED = 10
 
 
 def news_cutoff(now: datetime, max_age_hours: int) -> datetime:
@@ -93,6 +95,59 @@ def collect_watchlist(
     return watchlist
 
 
+def collect_newsletters(settings: DigestSettings, *, fetch: Callable[..., bytes]) -> list[dict]:
+    """ Fetch each site's newest newsletter, whatever its age """
+    newsletters = []
+    for newsletter in settings.newsletters:
+        result = {"name": newsletter.name, "site": newsletter.site}
+        try:
+            data = fetch(wordpress_pages_url(newsletter.site))
+            # None when none of the site's newest pages is a newsletter
+            result["page"] = parse_newest_newsletter(data, newsletter.page_ending)
+            result["status"] = "ok"
+        except ValueError as error:
+            result["status"] = "failed"
+            result["error"] = str(error)
+        newsletters.append(result)
+    return newsletters
+
+
+def earlier_reports(name: str, settings: DigestSettings, now: datetime) -> list[str]:
+    """ Return the texts of this digest's newest reports from before today """
+    today = now.date().isoformat()
+    paths = []
+    # Reports are named such as market-2026-12-08.md, so their names sort by date
+    for path in settings.output_path().glob(f"{name}-????-??-??.md"):
+        report_date = path.stem[len(name) + 1:]
+        if report_date < today:
+            paths.append(path)
+    paths.sort()
+    texts = []
+    for path in paths[-EARLIER_REPORTS_CHECKED:]:
+        try:
+            texts.append(path.read_text(encoding="utf-8"))
+        except OSError:
+            # A report that can't be read is skipped, so a newsletter may count as new once more
+            continue
+    return texts
+
+
+def mark_new_newsletters(snapshot: dict, report_texts: list[str]) -> None:
+    """ Mark each newsletter as new until an earlier report links to it """
+    # A report that summed up the newsletter links to it.
+    # Checking the reports, not the snapshots, still counts a newsletter as new
+    # when a day's snapshot was collected but no report was written from it.
+    for newsletter in snapshot.get("newsletters", []):
+        page = newsletter.get("page")
+        if page is None:
+            continue
+        page["new"] = True
+        for text in report_texts:
+            if page["link"] in text:
+                page["new"] = False
+                break
+
+
 def collect_snapshot(
         name: str, settings: DigestSettings, *, now: datetime,
         fetch: Callable[..., bytes] = download,
@@ -126,6 +181,9 @@ def collect_snapshot(
         "news_since": cutoff.isoformat(timespec="seconds"),
         "feeds": feeds,
     }
+
+    if settings.newsletters:
+        snapshot["newsletters"] = collect_newsletters(settings, fetch=fetch)
 
     if settings.crypto is not None:
         crypto = {"source": "CoinGecko"}
@@ -203,7 +261,7 @@ def count_problems(snapshot: dict) -> tuple[int, int]:
     """ Return how many sources worked and how many failed """
     worked = 0
     failed = 0
-    sources = list(snapshot["feeds"])
+    sources = list(snapshot["feeds"]) + list(snapshot.get("newsletters", []))
     for key in ("crypto", "exchange_rates", "watchlist"):
         if key in snapshot:
             sources.append(snapshot[key])

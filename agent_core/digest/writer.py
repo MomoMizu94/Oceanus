@@ -110,15 +110,23 @@ def number_links(snapshot: dict) -> dict[str, str]:
     """ Give each news link a short id, such as L12, and return the ids with their links """
     # The model writes the short id instead of copying a long web address.
     # Long addresses were copied with small mistakes, which broke the links.
-    links_by_id = {}
-    ids_by_link = {}
+    links = []
     for feed in snapshot["feeds"]:
         for item in feed.get("items", []):
-            link = item["link"]
-            if link and link not in ids_by_link:
-                link_id = f"L{len(links_by_id) + 1}"
-                links_by_id[link_id] = link
-                ids_by_link[link] = link_id
+            links.append(item["link"])
+    # The newsletters come after the news, so the news ids stay the same as before
+    for newsletter in snapshot.get("newsletters", []):
+        page = newsletter.get("page")
+        if page is not None:
+            links.append(page["link"])
+
+    links_by_id = {}
+    ids_by_link = {}
+    for link in links:
+        if link and link not in ids_by_link:
+            link_id = f"L{len(links_by_id) + 1}"
+            links_by_id[link_id] = link
+            ids_by_link[link] = link_id
     return links_by_id
 
 
@@ -136,6 +144,9 @@ def render_snapshot(snapshot: dict, links_by_id: dict[str, str]) -> str:
     lines.extend(render_data_tables(snapshot))
 
     failed = [feed["name"] for feed in snapshot["feeds"] if feed["status"] != "ok"]
+    for newsletter in snapshot.get("newsletters", []):
+        if newsletter["status"] != "ok":
+            failed.append(newsletter["name"])
     for key, label in (("crypto", "coin prices"), ("exchange_rates", "exchange rates"), ("watchlist", "watchlist prices")):
         if key in snapshot and snapshot[key]["status"] != "ok":
             failed.append(label)
@@ -162,7 +173,33 @@ def render_snapshot(snapshot: dict, links_by_id: dict[str, str]) -> str:
                 entry += f" | {item['summary']}"
             lines.append(entry)
         lines.append("")
+    lines.extend(render_newsletters(snapshot, ids_by_link, zone))
     return "\n".join(lines)
+
+
+def render_newsletters(snapshot: dict, ids_by_link: dict[str, str], zone) -> list[str]:
+    """ Return each site's newest newsletter with its whole text """
+    newsletters = [entry for entry in snapshot.get("newsletters", []) if entry["status"] == "ok"]
+    if not newsletters:
+        return []
+    lines = ["## Newsletters"]
+    for newsletter in newsletters:
+        lines.append(f"### {newsletter['name']}")
+        page = newsletter["page"]
+        if page is None:
+            lines.append("No newsletter found.")
+            lines.append("")
+            continue
+        # The writer's rules say how to use a new newsletter and one that was shown before
+        if page.get("new"):
+            freshness = "new since the last report"
+        else:
+            freshness = "shown in an earlier report"
+        when = local_time(page["published"], zone)
+        lines.append(f"[{ids_by_link[page['link']]}] {page['title']} | published {when} | {freshness}")
+        lines.append(page["text"])
+        lines.append("")
+    return lines
 
 
 def build_messages(snapshot: dict, instructions: str, links_by_id: dict[str, str]) -> list[dict]:
@@ -220,6 +257,14 @@ def report_footer(snapshot: dict, model: str, removed_links: int) -> str:
         f"Data collected {collected.strftime('%Y-%m-%d %H:%M')} local time. Written by {model}.",
         "News: " + (", ".join(worked) if worked else "none") + ".",
     ]
+    newsletters = snapshot.get("newsletters", [])
+    for newsletter in newsletters:
+        if newsletter["status"] != "ok":
+            failed.append(newsletter["name"])
+    # Like the news line, this names every site that answered, even one without a newsletter
+    answered = [entry["name"] for entry in newsletters if entry["status"] == "ok"]
+    if answered:
+        lines.append("Newsletters: " + ", ".join(answered) + ".")
     if "crypto" in snapshot:
         status = "" if snapshot["crypto"]["status"] == "ok" else " (failed today)"
         lines.append(f"Coin prices: data from CoinGecko{status}.")

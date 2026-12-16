@@ -15,6 +15,13 @@ url = "https://example.com/news/rss.xml"
 group = "news"
 max_items = 15
 
+# Optional: a WordPress site that publishes newsletters as pages, which its RSS feed doesn't list.
+# The newest page whose address ends in page_ending goes into every digest until a newer one comes out.
+# [[newsletters]]
+# name = "Example newsletter"
+# site = "https://example.com"
+# page_ending = "-newsletter"   # the default
+
 # Optional: the European Central Bank's daily reference rates. Each pair is the price of
 # one unit of the first currency in the second, such as "EUR/USD" or "USD/JPY".
 [exchange_rates]
