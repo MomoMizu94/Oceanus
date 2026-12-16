@@ -13,6 +13,7 @@ from agent_core.compaction import (
     select_compaction_messages,
     should_compact,
 )
+from agent_core.turn_budget import RUNTIME_NOTE_PREFIX
 
 
 # Room for the model's thinking and a summary up to its character limit, about 2,300 tokens
@@ -117,9 +118,15 @@ def compact_before_request(
             raise ValueError("Only protected or recent messages remain; there is nothing to summarize")
         current_task = ""
         for message in reversed(active_messages):
-            if message.get("role") == "user":
-                current_task = message.get("content") or ""
-                break
+            if message.get("role") != "user":
+                continue
+            content = message.get("content") or ""
+            # Oceanus adds short reminders to a request as user messages.
+            # The summary should follow what the user asked, not a reminder.
+            if isinstance(content, str) and content.startswith(RUNTIME_NOTE_PREFIX):
+                continue
+            current_task = content
+            break
 
         if on_progress is not None:
             on_progress("Compacting conversation: summarizing older exchanges...")
