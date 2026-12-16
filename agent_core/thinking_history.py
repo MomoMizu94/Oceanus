@@ -6,11 +6,15 @@
 # Only the thinking text is left out. Saved sessions keep all of it.
 
 # Leaving out an older reply's thinking changes the request in the middle, not at the end.
-# Qwen's model can't restart reading from the middle of a prompt it has already read,
-# so Ollama then reads the whole conversation again. In a long task, that took
-# 15 to 25 seconds on almost every turn. So the thinking is left out in batches.
-# The newest replies keep it until there are THINKING_TRIM_BATCH more of them than
-# the profile asks for. Then the oldest ones lose it together.
+# Qwen's model can't restart reading from the middle of a prompt it has already read.
+# Ollama can only go back to points it saved at the end of earlier requests.
+# Without such a point before the change, it reads the whole conversation again.
+# In a long task, that took 10 to 25 seconds each time.
+#
+# So the replies keep their thinking for a while, and then all of them lose it at once.
+# The cut then starts right where the last cut's request ended, and Ollama saved a point there.
+# Keeping the newest few would break this. They came before that saved point,
+# so cutting them later would force a full read again.
 THINKING_TRIM_BATCH = 5
 
 
@@ -20,12 +24,11 @@ def replies_keeping_thinking(reply_count: int, recent_turns: int) -> int:
     # of the request, so Ollama doesn't need to read it all again.
     if recent_turns == 0:
         return 0
-    if reply_count <= recent_turns:
-        return reply_count
-    # Example with recent_turns 3: replies 4 to 7 all keep their thinking.
-    # At reply 8, the oldest 5 lose it, and 3 keep it again.
-    replies_past_recent = reply_count - recent_turns
-    return recent_turns + replies_past_recent % THINKING_TRIM_BATCH
+    # Example with recent_turns 3: a cycle is 3 + 5 = 8 replies.
+    # Replies 1 to 7 keep their thinking. At reply 8, all 8 lose it.
+    # Replies 9 to 15 keep it again, and at reply 16 those lose it too.
+    cycle = recent_turns + THINKING_TRIM_BATCH
+    return reply_count % cycle
 
 
 def trim_old_thinking(messages: list[dict], recent_turns: int) -> list[dict]:

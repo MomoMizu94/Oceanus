@@ -39,8 +39,9 @@ BASIC_PROFILE = {
     # The most thinking tokens one reply may use. Past this, Oceanus stops the reply and
     # retries the turn as if it had been cut off. None means no limit.
     "thinking_budget_tokens": None,
-    # How many of the task's newest replies keep their thinking in a request. Older thinking,
-    # and all thinking from earlier tasks, is left out. None sends all of it.
+    # Sets how long the task's replies keep their thinking in a request.
+    # Every this many + 5 replies, all of it is left out at once.
+    # Thinking from earlier tasks is always left out. None sends all of it.
     "recent_thinking_turns": None,
     # The terminal app picks this model at startup when it's installed
     "preferred_at_startup": False,
