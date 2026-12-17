@@ -113,7 +113,13 @@ def compact_before_request(
                 "after this task's last summary"
             )
 
+        # A summary keeps the instructions of skills the model loaded.
+        # When those loads are all that's old enough to summarize, they're summarized as before.
+        keep_skill_loads = True
         selection = select_compaction_messages(active_messages)
+        if not selection["to_summarize"] and selection["skill_loads"]:
+            keep_skill_loads = False
+            selection = select_compaction_messages(active_messages, keep_skill_loads=False)
         if not selection["to_summarize"]:
             raise ValueError("Only protected or recent messages remain; there is nothing to summarize")
         current_task = ""
@@ -135,12 +141,26 @@ def compact_before_request(
             reasoning=reasoning, should_cancel=should_cancel,
         )
         check_cancelled()
-        candidate = build_compacted_context(
-            active_messages, summary, tools, model=model,
-            context_tokens=context_tokens, output_tokens=output_tokens,
-            image_tokens_per_image=image_reserve,
-        )
-        model_client.check_request_budget(candidate, tools)
+
+        def build_candidate(keep_loads: bool) -> list[dict]:
+            """ Build the smaller context and check that it fits """
+            candidate = build_compacted_context(
+                active_messages, summary, tools, model=model,
+                context_tokens=context_tokens, output_tokens=output_tokens,
+                image_tokens_per_image=image_reserve, keep_skill_loads=keep_loads,
+            )
+            model_client.check_request_budget(candidate, tools)
+            return candidate
+
+        try:
+            candidate = build_candidate(keep_skill_loads)
+        except (ValueError, model_client.RequestBudgetExceededError):
+            if not keep_skill_loads:
+                raise
+            # The kept skill loads left too little room, so the context is built without them.
+            # The summary was written without the loads, so their instructions are gone.
+            # That is how every summary worked before loads were kept.
+            candidate = build_candidate(False)
         check_cancelled()
     except InterruptedError:
         raise

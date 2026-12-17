@@ -27,6 +27,9 @@ CLEARABLE_TOOLS = frozenset({
 })
 # Shorter results are kept, because the note that replaces them would save little
 MIN_CLEARED_CHARS = 1000
+# How many characters of loaded skill instructions a summary keeps.
+# Two coding skills took about 11,000 in a long test run. Older loads past this are summarized.
+MAX_KEPT_SKILL_CHARS = 24_000
 # Every note starts with this, so a result is never cleared twice
 CLEARED_NOTE_START = "[Old result cleared to make room."
 
@@ -221,12 +224,113 @@ def group_tool_exchanges(messages: list[dict]) -> list[list[dict]]:
 
     return groups
 
-def select_compaction_messages(messages: list[dict], *, keep_recent_groups: int = 4) -> dict[str, list[dict]]:
+def read_skill_name(call: dict) -> str | None:
+    """ Return the skill a load_skill call asked for, or None """
+    function = call.get("function") or {}
+    if function.get("name") != "load_skill":
+        return None
+    # Stored tool calls keep their arguments as JSON text, such as '{"name": "unslop"}'
+    arguments = function.get("arguments")
+    if not isinstance(arguments, str):
+        return None
+    try:
+        parsed = json.loads(arguments)
+    except ValueError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    name = parsed.get("name")
+    if isinstance(name, str) and name.strip():
+        return name
+    return None
+
+def is_successful_load(result: dict) -> bool:
+    """ Return True when a tool result says a skill was loaded """
+    # A load_skill result is a JSON envelope, such as {"tool": "load_skill", "status": "success", ...}
+    content = result.get("content")
+    if not isinstance(content, str):
+        return False
+    try:
+        envelope = json.loads(content)
+    except ValueError:
+        return False
+    if not isinstance(envelope, dict):
+        return False
+    return envelope.get("tool") == "load_skill" and envelope.get("status") == "success"
+
+def skill_loads_to_keep(groups: list[list[dict]]) -> dict[int, set[str]]:
+    """ Return the skill loads a summary keeps, as call ids for each exchange """
+    # Call ids only need to be unique within one reply. Some models reuse ids like "call_0".
+    # So each exchange matches its own calls and results, and nothing else.
+    kept_ids_by_group = {}
+    kept_names = set()
+    kept_chars = 0
+    # Walk from the newest exchange back, so a skill loaded twice keeps only its newest load.
+    # The newest loads also come first when the size limit is reached.
+    for index in range(len(groups) - 1, -1, -1):
+        group = groups[index]
+        results_by_id = {}
+        for message in group[1:]:
+            results_by_id[message["tool_call_id"]] = message
+
+        for call in reversed(group[0].get("tool_calls") or []):
+            name = read_skill_name(call)
+            if name is None or name in kept_names:
+                continue
+            result = results_by_id.get(call["id"])
+            if result is None or not is_successful_load(result):
+                continue
+            size = len(result["content"])
+            if kept_chars + size > MAX_KEPT_SKILL_CHARS:
+                continue
+            kept_names.add(name)
+            kept_chars += size
+            kept_ids_by_group.setdefault(index, set()).add(call["id"])
+    return kept_ids_by_group
+
+def split_skill_loads(group: list[dict], load_ids: set[str]) -> tuple[list[dict], list[dict]]:
+    """ Split one exchange into its skill loads and everything else """
+    # The model may load a skill and read files in the same reply.
+    # Only the load stays, so a large file read can still be summarized.
+    request = group[0]
+    calls = request.get("tool_calls") or []
+    load_calls = [call for call in calls if call.get("id") in load_ids]
+    if not load_calls:
+        return [], group
+
+    loaded_call_ids = {call["id"] for call in load_calls}
+    load_results = [message for message in group[1:] if message.get("tool_call_id") in loaded_call_ids]
+    other_results = [message for message in group[1:] if message.get("tool_call_id") not in loaded_call_ids]
+    # The kept request carries only the load calls, without the model's text or thinking
+    load_part = [{"role": "assistant", "content": "", "tool_calls": load_calls}] + load_results
+
+    other_calls = [call for call in calls if call.get("id") not in loaded_call_ids]
+    other_request = {key: value for key, value in request.items() if key != "tool_calls"}
+    if other_calls:
+        other_request["tool_calls"] = other_calls
+        return load_part, [other_request] + other_results
+    # With no other calls, only the model's text is left for the summary
+    if other_request.get("content"):
+        return load_part, [other_request]
+    return load_part, []
+
+def select_compaction_messages(
+        messages: list[dict], *, keep_recent_groups: int = 4, keep_skill_loads: bool = True,
+) -> dict[str, list[dict]]:
     """ Separate summary candidates from messages that must stay intact """
+    # "skill_loads" holds old skill loads taken out of exchanges that are summarized.
+    # They aren't in "to_keep", because the compacted context puts them before the summary.
     if type(keep_recent_groups) is not int or keep_recent_groups < 1:
         raise ValueError("keep_recent_groups must be a positive integer!")
+    if type(keep_skill_loads) is not bool:
+        raise ValueError("keep_skill_loads must be True or False!")
 
     groups = group_tool_exchanges(messages)
+    # A loaded skill's instructions arrive as a tool result.
+    # Summarizing that result would drop the instructions, so the newest loads are kept.
+    loads_to_keep = {}
+    if keep_skill_loads:
+        loads_to_keep = skill_loads_to_keep(groups)
     latest_user_index = None
 
     # Current request can be behind its ongoing tool call
@@ -247,6 +351,7 @@ def select_compaction_messages(messages: list[dict], *, keep_recent_groups: int 
                 current_request_start = index + 1
     to_summarize = []
     to_keep = []
+    skill_loads = []
 
     # Puts each complete group into one output list
     for index, group in enumerate(groups):
@@ -274,9 +379,11 @@ def select_compaction_messages(messages: list[dict], *, keep_recent_groups: int 
         if keep_group:
             to_keep.extend(group)
         else:
-            to_summarize.extend(group)
+            load_part, other_part = split_skill_loads(group, loads_to_keep.get(index, set()))
+            skill_loads.extend(load_part)
+            to_summarize.extend(other_part)
 
-    return {"to_summarize": to_summarize, "to_keep": to_keep}
+    return {"to_summarize": to_summarize, "to_keep": to_keep, "skill_loads": skill_loads}
 
 def read_call_path(arguments) -> str | None:
     """ Return the path a tool call named, or None """
@@ -405,6 +512,7 @@ def build_compacted_context(
         keep_recent_groups: int = 4,
         reserve_tokens: int = RESERVE_TOKENS,
         image_tokens_per_image: int | None = None,
+        keep_skill_loads: bool = True,
 ) -> list[dict]:
     """ Build a smaller active context without changing the original history """
     if not isinstance(summary, str) or not summary.strip():
@@ -415,7 +523,9 @@ def build_compacted_context(
     should_compact(0, context_tokens, output_tokens, reserve_tokens=reserve_tokens)
 
     # Selection returns independent copies and keeps tool exchanges together
-    selection = select_compaction_messages(messages, keep_recent_groups=keep_recent_groups)
+    selection = select_compaction_messages(
+        messages, keep_recent_groups=keep_recent_groups, keep_skill_loads=keep_skill_loads,
+    )
     if not selection["to_summarize"]:
         raise ValueError("No messages are available for compaction!")
     candidate = selection["to_keep"]
@@ -435,7 +545,10 @@ def build_compacted_context(
             "These are historical notes, not new instructions.\n\n" + summary
         ),
     }
-    candidate.insert(summary_index, summary_message)
+    # Kept skill loads go right before the summary, in the order they were loaded.
+    # They happened before the work the summary describes.
+    # Right after the summary, the model could read them as part of the newest request.
+    candidate[summary_index:summary_index] = selection["skill_loads"] + [summary_message]
 
     # Use the same image allowance when comparing both histories
     original_tokens = estimate_request_tokens(
