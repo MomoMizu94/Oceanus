@@ -15,8 +15,12 @@ dist/
 
 # Misc
 remember.txt
-tests/
 docs/
+
+# Test runs with model output and copies of other projects stay local.
+# The test code itself is public.
+tests/eval_workspaces/
+tests/eval_results/
 
 # Agents
 AGENTS.md
